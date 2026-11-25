@@ -55,6 +55,20 @@ class TestFeffParameters:
         with pytest.raises(ValueError, match=match):
             FeffParameters(dict=params).validate()
 
+    @pytest.mark.parametrize(
+        ("params", "match"),
+        [
+            ({"edge": "K", "radius": float("nan")}, "radius"),
+            ({"edge": "K", "radius": float("inf")}, "radius"),
+            ({"edge": "K", "radius": 5.5, "s02": float("nan")}, "s02"),
+            ({"edge": "K", "radius": 5.5, "s02": float("inf")}, "s02"),
+        ],
+    )
+    def test_non_finite_values_are_rejected(self, params, match):
+        """NaN fails neither ``<= 0`` nor ``< 0``, so finiteness needs its own check."""
+        with pytest.raises(ValueError, match=match):
+            FeffParameters(dict=params).validate()
+
     def test_edge_property(self, generate_feff_parameters):
         p = generate_feff_parameters(edge="L2")
         assert p.edge == "L2"
@@ -409,3 +423,36 @@ class TestExafsArchiveData:
             monkeypatched.as_path = original
 
         assert calls == 1, f"archive was extracted {calls} times for four attribute reads"
+
+
+class TestExafsArchiveFourierParams:
+    """``fourier_params`` prefers the node attribute and falls back to HDF5 ``meta``."""
+
+    @staticmethod
+    def _ensemble_file(path, fourier_params):
+        import numpy as np
+        from md_exafs.hdf5 import EnsembleWriter
+
+        with EnsembleWriter(path, k_grid=np.linspace(2.0, 15.0, 50), fourier_params=fourier_params):
+            pass
+        return path
+
+    def test_node_attribute_takes_precedence(self, tmp_path):
+        from aiida_feff.data.archive import ExafsArchiveData
+
+        path = self._ensemble_file(tmp_path / "ensemble.h5", {"kweight": 1})
+        node = ExafsArchiveData(file=str(path))
+        node.base.attributes.set("fourier_params", {"kweight": 2})
+
+        assert node.fourier_params == {"kweight": 2}
+
+    def test_falls_back_to_the_hdf5_meta_group(self, tmp_path):
+        from aiida_feff.data.archive import ExafsArchiveData
+
+        path = self._ensemble_file(tmp_path / "ensemble.h5", {"kweight": 1, "kmin": 2.5})
+        node = ExafsArchiveData(file=str(path))
+
+        assert "fourier_params" not in node.base.attributes.all
+        params = node.fourier_params
+        assert params["kweight"] == 1
+        assert params["kmin"] == pytest.approx(2.5)

@@ -26,6 +26,11 @@ including ensemble averaging over MD snapshots via
 | `EnsembleExafsWorkChain` | Fan-out over MD snapshots → one `ExafsArchiveData` and ensemble-averaged χ(k); single-job and batch modes |
 | `calcfunctions` | Larch post-processing (FT), archive projection, experimental imports |
 | `visualise` | Matplotlib helpers for χ(k) and χ(R) plots |
+| `plan` | Single source of truth for input validation and resolution (`resolve_ensemble_plan`, `EnsemblePlan`) |
+| `protocols` | Named `fast` / `moderate` / `precise` calculation protocols and `get_builder_from_protocol` |
+| `preflight` | Side-effect-free physics and cost checks before submission (`preflight`, `PreflightReport`) |
+| `summary` | Structured result summary of a finished workchain (`summarise`, `EnsembleSummary`) |
+| `remediation` | Exit-code guidance and failure diagnosis (`diagnose`, `describe_exit`) |
 
 ## Installation
 
@@ -392,6 +397,28 @@ chir = chi_k_to_r(xas_data=xas, ft_params=Dict({"kmin":3, "kmax":14, "kweight":2
 # Defaults, including window="kaiser", are in aiida_feff.calcfunctions.larch.FT_DEFAULTS.
 ```
 
+`EnsembleExafsWorkChain` already does this for the grand average at the default
+parameters and returns it as `wc.outputs.chir` (an `ArrayData` with `r`, `chir_mag`,
+`chir_re`, `chir_im`; the resolved parameters, including `kweight`, are in its
+`fourier_params` attribute). The output is absent only if the transform raised.
+
+aiida-core cannot submit a calcfunction to the daemon, so to store a transform with
+other parameters from a submitted process use the `feff.chir` workchain
+(`aiida_feff.workflows.chir.ChirWorkChain`). It takes `xas_data` (for example
+`wc.outputs.averaged_xas.all`) and an optional `ft_params` Dict, rejects unknown keys
+at submission, and returns `chir`:
+
+```python
+from aiida.engine import submit
+from aiida_feff.workflows.chir import ChirWorkChain
+
+node = submit(
+    ChirWorkChain,
+    xas_data=wc.outputs.averaged_xas.all,
+    ft_params=Dict({"kmin": 2, "kmax": 12, "kweight": 3}),
+)
+```
+
 ### 6. Plotting (optional)
 
 ```python
@@ -452,12 +479,57 @@ The resulting σ² values can be passed straight to
 Per-atom B-factors and full U tensors come from the same module via
 `md_exafs.debye_waller.compute_adp_results`.
 
+### 8. Protocols, pre-flight checks, summaries and diagnosis
+
+The same workchain can be built, checked, summarised and diagnosed from a
+script, an agent or a GUI, without parsing log text. Protocols are
+`fast`, `moderate` (default) and `precise`; they fix the cluster radius and
+FEFF cards but not the Fourier-transform settings, which come from the archive.
+
+```python
+from aiida import orm
+from aiida.engine import submit
+from aiida_feff.preflight import preflight
+from aiida_feff.remediation import diagnose
+from aiida_feff.summary import summarise
+from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
+
+builder = EnsembleExafsWorkChain.get_builder_from_protocol(
+    orm.load_code("feff@localhost"),
+    trajectory=trajectory_node,
+    absorber="Fe",
+    edge="K",
+    protocol="fast",                  # or "moderate" (default), "precise"
+    overrides={"sample_interval": 5},
+)
+
+report = preflight(builder)           # no side effects: nothing stored or submitted
+if not report.ok:
+    raise SystemExit([issue.message for issue in report.errors])
+print(report.plan.n_feff_runs, report.plan.defaults_used)
+
+wc = submit(builder)
+
+# Once the workchain has terminated:
+summary = summarise(wc)
+print(summary.status, summary.partial)  # exit 301 → "failed" with partial=True
+print(summary.to_envelope())            # provisional agent envelope, schema_version 1
+
+if summary.status == "failed":
+    diag = diagnose(wc)
+    if diag is not None:
+        print(diag.cause, diag.remedy)
+```
+
 ## CLI
 
 ```bash
 verdi data feff list                  # list all FeffParameters / XasData nodes
 verdi data feff export <PK>           # preview feff.inp from a FeffParameters node
 verdi data feff show <PK>             # inspect arrays in an XasData node
+verdi data feff protocols [--json]    # list the fast / moderate / precise protocols
+verdi data feff summarise <PK> [--json] [--envelope]   # summary of an EnsembleExafsWorkChain
+verdi data feff diagnose <PK> [--json]                 # cause and remedy for a failed node
 ```
 
 ## Architecture overview

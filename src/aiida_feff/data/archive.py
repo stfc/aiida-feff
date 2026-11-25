@@ -6,12 +6,14 @@ delegating spectral and path queries directly to md_exafs.hdf5.ArchiveReader.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+import h5py
 import numpy as np
 from aiida.orm import SinglefileData
 from md_exafs.hdf5 import ArchiveReader
@@ -97,6 +99,28 @@ class ExafsArchiveData(SinglefileData):
     def chir_mag(self) -> np.ndarray | None:
         """Fourier transform magnitude |χ(R)|."""
         return ArchiveReader(self._cached_path()).chir_mag
+
+    @property
+    def fourier_params(self) -> dict[str, Any] | None:
+        """Fourier-transform parameters recorded for this archive, or ``None``.
+
+        Prefers the ``fourier_params`` node attribute stamped by
+        :func:`~aiida_feff.calcfunctions.archive.merge_exafs_shards`, falling
+        back to the HDF5 ``meta`` group for archives created without it.
+        """
+        recorded = self.base.attributes.get("fourier_params", None)
+        if recorded is not None:
+            return dict(recorded)
+        with h5py.File(self._cached_path(), "r") as handle:
+            if "meta" not in handle:
+                return None
+            raw = handle["meta"].attrs.get("fourier_params")
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+        loaded: dict[str, Any] = json.loads(str(raw))
+        return loaded
 
     def iter_paths(self) -> list[PathResult]:
         """Return all scattering paths stored in the archive."""

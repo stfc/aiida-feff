@@ -686,14 +686,13 @@ class TestBatchMode:
     def test_batch_size_without_python_code_is_refused(self, fake_feff_code, two_site_trajectory):
         from aiida_feff.data.parameters import FeffParameters
 
-        _results, node = run_workchain(
-            code=fake_feff_code,
-            trajectory=two_site_trajectory,
-            batch_size=orm.Int(2),
-            parameters=FeffParameters(dict={"edge": "K", "radius": 4.0, "absorbing_atom": 0}),
-        )
-        expected = EnsembleExafsWorkChain.exit_codes.ERROR_MISSING_AGGREGATION_CODE
-        assert node.exit_status == expected.status
+        with pytest.raises(ValueError, match="python_code"):
+            run_workchain(
+                code=fake_feff_code,
+                trajectory=two_site_trajectory,
+                batch_size=orm.Int(2),
+                parameters=FeffParameters(dict={"edge": "K", "radius": 4.0, "absorbing_atom": 0}),
+            )
 
 
 # The default stand-in writes chi.dat on exactly the grid the archive uses, so
@@ -761,3 +760,45 @@ class TestShortChiDat:
         from md_exafs.execution import DEFAULT_K_GRID
 
         assert DEFAULT_K_GRID[-1] == 19.95
+
+
+@pytest.mark.usefixtures("aiida_profile_clean")
+class TestStoredChir:
+    def test_ensemble_stores_chir_of_the_grand_average(self, fake_feff_code, two_site_trajectory):
+        from md_exafs.spectra import FT_DEFAULTS
+
+        from aiida_feff.calcfunctions.larch import xftf_arrays
+        from aiida_feff.data.parameters import FeffParameters
+
+        results, node = run_workchain(
+            code=fake_feff_code,
+            trajectory=two_site_trajectory,
+            parameters=FeffParameters(dict={"edge": "K", "radius": 4.0, "absorbing_atom": 0}),
+        )
+        assert node.is_finished_ok, node.exit_message
+        chir = results["chir"]
+        assert chir.is_stored
+        assert chir.base.attributes.get("fourier_params") == dict(FT_DEFAULTS)
+
+        grand = results["averaged_xas"]["all"]
+        expected = xftf_arrays(grand.get_array("k"), grand.get_array("chi_k"), dict(FT_DEFAULTS))
+        for name in ("r", "chir_mag", "chir_re", "chir_im"):
+            np.testing.assert_allclose(chir.get_array(name), expected[name])
+        assert chir.get_array("chir_mag").max() > 0.0
+
+        creator = chir.creator
+        assert creator.process_label == "chi_k_to_r"
+        assert creator.inputs.xas_data.uuid == grand.uuid
+        assert creator.inputs.ft_params.get_dict() == dict(FT_DEFAULTS)
+
+    def test_multi_site_chir_is_the_grand_average(self, fake_feff_code, two_site_trajectory):
+        from aiida_feff.data.parameters import FeffParameters
+
+        results, node = run_workchain(
+            code=fake_feff_code,
+            trajectory=two_site_trajectory,
+            parameters=FeffParameters(dict={"edge": "K", "radius": 4.0, "absorbing_atoms": "Fe"}),
+        )
+        assert node.is_finished_ok, node.exit_message
+        assert set(results) >= {"chir", "archive", "n_failed", "averaged_xas"}
+        assert results["chir"].creator.inputs.xas_data.uuid == results["averaged_xas"]["all"].uuid

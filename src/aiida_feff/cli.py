@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import click
 from aiida.cmdline.params import arguments
 from aiida.cmdline.utils import decorators, echo
@@ -11,7 +13,7 @@ from aiida_feff.versions import FEFF_VERSION_ATTR, VERSIONS_ATTR
 
 @click.group("feff")
 def cmd_feff():
-    """Commands for FeffParameters and XasData nodes."""
+    """Commands for FeffParameters, XasData, and EnsembleExafsWorkChain nodes."""
 
 
 # ---------------------------------------------------------------------------
@@ -128,3 +130,116 @@ def cmd_show(node):
         value = node.base.attributes.get(key, None)
         if value is not None:
             echo.echo(f"  {key:<14s}  {value}")
+
+
+# ---------------------------------------------------------------------------
+# verdi data feff protocols
+# ---------------------------------------------------------------------------
+
+
+@cmd_feff.command("protocols")
+@click.option("--json", "as_json", is_flag=True, help="Print protocols as JSON.")
+def cmd_protocols(as_json):
+    """List available EnsembleExafsWorkChain calculation protocols."""
+    from aiida_feff.protocols import DEFAULT_PROTOCOL, PROTOCOLS
+
+    if as_json:
+        payload = {
+            "default": DEFAULT_PROTOCOL,
+            "protocols": [proto.to_dict() for proto in PROTOCOLS.values()],
+        }
+        click.echo(json.dumps(payload, indent=2))
+        return
+
+    from tabulate import tabulate
+
+    rows = [
+        (
+            f"{p.name}*" if p.name == DEFAULT_PROTOCOL else p.name,
+            p.parameters["radius"],
+            p.description,
+        )
+        for p in PROTOCOLS.values()
+    ]
+    echo.echo(tabulate(rows, headers=["Protocol", "Radius (Å)", "Description"]))
+
+
+# ---------------------------------------------------------------------------
+# verdi data feff summarise
+# ---------------------------------------------------------------------------
+
+
+@cmd_feff.command("summarise")
+@arguments.NODE()
+@click.option("--json", "as_json", is_flag=True, help="Print the summary as JSON.")
+@click.option(
+    "--envelope",
+    is_flag=True,
+    help="Wrap JSON output in the provisional agent envelope (implies --json).",
+)
+@decorators.with_dbenv()
+def cmd_summarise(node, as_json, envelope):
+    """Summarise an EnsembleExafsWorkChain node."""
+    from aiida_feff.summary import summarise
+
+    try:
+        result = summarise(node)
+    except ValueError as exc:
+        echo.echo_critical(str(exc))
+
+    if as_json or envelope:
+        payload = result.to_envelope() if envelope else result.to_dict()
+        click.echo(json.dumps(payload, indent=2))
+        return
+
+    echo.echo(f"EnsembleExafsWorkChain PK={result.pk}  status={result.status}")
+    if result.partial:
+        echo.echo("  partial: True (some snapshots failed)")
+    for key, value in result.results.items():
+        if value is None:
+            continue
+        unit = result.units.get(key, "")
+        suffix = f" {unit}" if unit and unit not in ("count", "dimensionless") else ""
+        echo.echo(f"  {key:<30s}  {value}{suffix}")
+    for warning in result.warnings:
+        echo.echo_warning(warning)
+
+
+# ---------------------------------------------------------------------------
+# verdi data feff diagnose
+# ---------------------------------------------------------------------------
+
+
+@cmd_feff.command("diagnose")
+@arguments.NODE()
+@click.option("--json", "as_json", is_flag=True, help="Print the diagnosis as JSON.")
+@decorators.with_dbenv()
+def cmd_diagnose(node, as_json):
+    """Diagnose a failed or killed aiida-feff process node."""
+    from aiida.orm import ProcessNode
+
+    from aiida_feff.remediation import diagnose
+
+    if not isinstance(node, ProcessNode):
+        echo.echo_critical(f"Node {node.pk} is not a ProcessNode.")
+
+    diag = diagnose(node)
+    if as_json:
+        click.echo(json.dumps(diag.to_dict() if diag is not None else None, indent=2))
+        return
+
+    if diag is None:
+        echo.echo(f"Process PK={node.pk} ({node.process_label}) has no failure diagnosis.")
+        return
+
+    echo.echo(f"{diag.process_label} PK={node.pk}  exit={diag.exit_status} ({diag.name})")
+    if diag.message:
+        echo.echo(f"  message:        {diag.message}")
+    echo.echo(f"  outputs_usable: {diag.outputs_usable}")
+    echo.echo(f"  cause:          {diag.cause}")
+    echo.echo(f"  remedy:         {diag.remedy}")
+    for child in diag.child_failures:
+        echo.echo(
+            f"  child PK={child.pk} ({child.process_label}) "
+            f"exit={child.exit_status}: {child.cause or child.message}"
+        )

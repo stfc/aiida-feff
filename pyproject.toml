@@ -75,6 +75,7 @@ Tracker = "https://github.com/stfc/aiida-feff/issues"
 
 [project.entry-points."aiida.workflows"]
 "feff.ensemble" = "aiida_feff.workflows.ensemble:EnsembleExafsWorkChain"
+"feff.chir"     = "aiida_feff.workflows.chir:ChirWorkChain"
 
 [project.entry-points."aiida.cmdline.data"]
 "feff" = "aiida_feff.cli:cmd_feff"

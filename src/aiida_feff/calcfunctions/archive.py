@@ -10,6 +10,7 @@ from aiida.engine import calcfunction
 from md_exafs.execution import merge_shards
 
 from aiida_feff.data.archive import ExafsArchiveData
+from aiida_feff.versions import VERSIONS_ATTR, dependency_versions
 
 
 @calcfunction
@@ -35,7 +36,12 @@ def merge_exafs_shards(**shards) -> ExafsArchiveData:
         out_ensemble = tmp_p / "ensemble_results.h5"
         merge_shards(shard_paths, ensemble_path=out_ensemble)
 
-        return ExafsArchiveData(file=str(out_ensemble))
+        out = ExafsArchiveData(file=str(out_ensemble))
+        ft_params = out.fourier_params
+        if ft_params is not None:
+            out.base.attributes.set("fourier_params", ft_params)
+        out.base.attributes.set(VERSIONS_ATTR, dependency_versions())
+        return out
 
 
 @calcfunction

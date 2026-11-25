@@ -36,6 +36,41 @@ is a job that runs the whole batch and then has nothing to hand back.
 swaps them when dispatching. Any new calcjob or workchain step touching batch
 mode inherits this inversion; state which is which in the docstring.
 
+## Headless surface for agents and UIs
+
+Five modules expose the workchain without a notebook or a terminal. Each one
+returns structured data, so callers never parse prose.
+
+- **`plan`**: `resolve_ensemble_plan` returns an `EnsemblePlan`, the single source
+  of truth for schema validation and input resolution. Both
+  `EnsembleExafsWorkChain.spec().inputs.validator`, `get_builder_from_protocol`,
+  `preflight` and `summarise` call into it, so the rules cannot drift apart.
+- **`protocols`**: `EnsembleExafsWorkChain.get_builder_from_protocol` (also
+  `protocols.get_builder_from_protocol`). `fast`, `moderate` and `precise` are
+  read from md-exafs' presets, not restated. `overrides` mirrors the WorkChain's
+  input namespace. Protocols carry no FT settings; FT parameters come from the
+  archive. `feff.ensemble` also stores the grand average's χ(R) as its `chir`
+  output (from `chi_k_to_r` at `FT_DEFAULTS`) and `summarise()` cites it in
+  `artifacts["chir"]`. Other FT parameters go through `feff.chir`
+  (`ChirWorkChain`), because aiida-core cannot submit a process function to the
+  daemon.
+- **`preflight`**: `preflight(builder_or_dict) -> PreflightReport`. It has no side
+  effects and runs the physics checks (cluster census, MIC periodic-image bound,
+  ensemble size, cell and species). It returns the `EnsemblePlan`, with
+  `defaults_used`. Bad user input is reported in `errors`, never raised; only a
+  non-mapping argument raises `TypeError`.
+- **`summary`**: `summarise(node) -> EnsembleSummary`, with `.to_dict()` and the
+  provisional `.to_envelope()` (`schema_version = 1`). It reads `fourier_params`
+  from `ExafsArchiveData.fourier_params`. Exit 301 is reported as `failed` with
+  `partial=True`, not as a success.
+- **`remediation`**: each process class owns its `EXIT_CODE_GUIDANCE`, declared
+  next to its `spec.exit_code(...)`. `diagnose(node)` and
+  `describe_exit(process, code)` resolve exit codes and failed children, and
+  return `None` rather than raising for unknown or successful exits.
+
+Keep these modules thin. A rule added to one caller and not to `plan` is the
+drift this layout exists to prevent.
+
 ## FEFF8L assumptions
 
 The plugin targets FEFF8L as bundled by xraylarch. Three places bake that in:

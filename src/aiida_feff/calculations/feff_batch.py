@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from types import MappingProxyType
 
 from aiida import orm
 from aiida.common import CalcInfo, CodeInfo, datastructures
@@ -44,6 +45,7 @@ from aiida_feff.calculations.feff import (
 )
 from aiida_feff.data.archive import ExafsArchiveData
 from aiida_feff.data.parameters import FeffParameters
+from aiida_feff.remediation import ExitCodeGuidance
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +137,31 @@ class FeffBatchCalculation(CalcJob):
     path_contributions : dynamic namespace of PathContributionsData, optional
         One node per successful aggregated run, same key scheme.
     """
+
+    EXIT_CODE_GUIDANCE = MappingProxyType(
+        {
+            301: ExitCodeGuidance(
+                cause=(
+                    "No run directory produced chi.dat. The driver either stopped before any "
+                    "FEFF started, or every FEFF run failed."
+                ),
+                remedy=(
+                    "Read batch_err.log. 'batch mode requires md-exafs on this interpreter' means "
+                    "python_code lacks md-exafs: install it there. Otherwise FEFF failed in every "
+                    "run; check log.dat in a snap_* directory."
+                ),
+            ),
+            400: ExitCodeGuidance(
+                cause=(
+                    "The batch parser raised an exception. The message holds the traceback excerpt."
+                ),
+                remedy=(
+                    "Read the traceback in the report and batch.log; the retrieved files may "
+                    "not match the expected layout."
+                ),
+            ),
+        }
+    )
 
     @classmethod
     def define(cls, spec: CalcJobProcessSpec) -> None:  # type: ignore[override]

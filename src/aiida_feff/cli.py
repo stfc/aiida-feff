@@ -175,12 +175,29 @@ def cmd_protocols(as_json):
 @click.option(
     "--envelope",
     is_flag=True,
-    help="Wrap JSON output in the provisional agent envelope (implies --json).",
+    help="Wrap JSON output in the provisional agent envelope (EnsembleExafsWorkChain only).",
 )
 @decorators.with_dbenv()
 def cmd_summarise(node, as_json, envelope):
-    """Summarise an EnsembleExafsWorkChain node."""
-    from aiida_feff.summary import summarise
+    """Summarise an EnsembleExafsWorkChain, ExafsComparisonWorkChain, or StaticFitWorkChain."""
+    from aiida_feff.summary import summarise, summarise_comparison
+
+    label = getattr(node, "process_label", None)
+    if label in ("ExafsComparisonWorkChain", "StaticFitWorkChain"):
+        if envelope:
+            echo.echo_critical("--envelope is only supported for EnsembleExafsWorkChain nodes.")
+        comp = summarise_comparison(node)
+        if as_json:
+            click.echo(json.dumps(comp.to_dict(), indent=2))
+            return
+        echo.echo(f"{comp.process_label} PK={comp.pk}  status={comp.status}")
+        if comp.fit is not None:
+            for key in ("fit_type", "rfactor", "chi2_reduced", "n_idp", "nvarys", "success"):
+                if key in comp.fit and comp.fit[key] is not None:
+                    echo.echo(f"  {key:<20s}  {comp.fit[key]}")
+        for warning in comp.warnings:
+            echo.echo_warning(warning)
+        return
 
     try:
         result = summarise(node)

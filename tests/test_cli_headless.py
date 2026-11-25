@@ -7,13 +7,15 @@ import json
 import pytest
 from aiida import orm
 from aiida.common.links import LinkType
-from aiida.engine import ProcessState
+from aiida.engine import ProcessState, run_get_node
 from click.testing import CliRunner
 
 from aiida_feff.cli import cmd_feff
 from aiida_feff.protocols import DEFAULT_PROTOCOL, PROTOCOLS
 from aiida_feff.remediation import diagnose
-from aiida_feff.summary import TASK_ID, summarise
+from aiida_feff.summary import TASK_ID, summarise, summarise_comparison
+from aiida_feff.workflows.comparison import ExafsComparisonWorkChain
+from tests.test_comparison import R1, R2, K, make_archive, shell_chi, xas
 from tests.test_summary import full_ensemble_tasks, merged_archive, workchain_node
 
 
@@ -106,6 +108,22 @@ class TestSummarise:
 
         assert result.exit_code != 0
         assert "only supports EnsembleExafsWorkChain" in result.output
+
+    def test_comparison_node_json_and_no_envelope(self, runner, tmp_path, aiida_profile_clean):
+        chis = {(f, s): shell_chi(r) for f in (0, 1) for s, r in enumerate((R1, R2))}
+        archive = make_archive(tmp_path, chis)
+        _, node = run_get_node(
+            ExafsComparisonWorkChain, archive=archive, experiment=xas(K, archive.chi)
+        )
+        assert node.is_finished_ok, node.exit_message
+
+        payload = json.loads(_invoke(runner, "summarise", node.pk, "--json"))
+        result = runner.invoke(cmd_feff, ["summarise", str(node.pk), "--envelope"])
+
+        assert payload == summarise_comparison(node).to_dict()
+        assert payload["process_label"] == "ExafsComparisonWorkChain"
+        assert result.exit_code != 0
+        assert "--envelope is only supported for EnsembleExafsWorkChain" in result.output
 
 
 class TestDiagnose:

@@ -53,7 +53,10 @@ returns structured data, so callers never parse prose.
   output (from `chi_k_to_r` at `FT_DEFAULTS`) and `summarise()` cites it in
   `artifacts["chir"]`. Other FT parameters go through `feff.chir`
   (`ChirWorkChain`), because aiida-core cannot submit a process function to the
-  daemon.
+  daemon. `merge_exafs_shards` records `radius` and writes v4 archives
+  (`format_version = 4`, with `/top_paths`). Fit B and `rmax_valid` need that
+  radius, and path attribution needs `/top_paths`, so do not drop `radius` from
+  the merge.
 - **`preflight`**: `preflight(builder_or_dict) -> PreflightReport`. It has no side
   effects and runs the physics checks (cluster census, MIC periodic-image bound,
   ensemble size, cell and species). It returns the `EnsemblePlan`, with
@@ -62,7 +65,10 @@ returns structured data, so callers never parse prose.
 - **`summary`**: `summarise(node) -> EnsembleSummary`, with `.to_dict()` and the
   provisional `.to_envelope()` (`schema_version = 1`). It reads `fourier_params`
   from `ExafsArchiveData.fourier_params`. Exit 301 is reported as `failed` with
-  `partial=True`, not as a success.
+  `partial=True`, not as a success. `summary.summarise_comparison(node)` covers
+  `ExafsComparisonWorkChain` (`feff.compare`) and `StaticFitWorkChain`
+  (`feff.fit_static`), returning a `ComparisonSummary` with `.to_dict()` only;
+  it has no envelope yet.
 - **`remediation`**: each process class owns its `EXIT_CODE_GUIDANCE`, declared
   next to its `spec.exit_code(...)`. `diagnose(node)` and
   `describe_exit(process, code)` resolve exit codes and failed children, and
@@ -116,6 +122,14 @@ a generated `feff.inp` across a pymatgen change is still worth doing.
   from 5.5 to md-exafs' 4.0 while `.radius` still reported 5.5, so a defaulted
   value is a quiet choice of how big the calculation is. md-exafs offers 4.0
   and 8.0 as its `quick` and `publication` presets; pick one deliberately.
+- ΔE₀ follows Larch's sign convention, as md-exafs ≥ 0.3.1 implements it:
+  `k' = sqrt(k² + ΔE₀ / (ħ²/2m))`. A negative ΔE₀ drops the lowest-k points.
+  Do not flip the sign to match another code's convention.
+- Fit B (`StaticFitWorkChain`) does not run FEFF outside AiiDA. It reuses a
+  single-structure `EnsembleExafsWorkChain` with `path_cw_threshold = 0.0` and
+  `criteria = "1.0 0.5"`, so static paths get the same submission, provenance and
+  path storage as any other run. MD supplies the thermal σ² and, unless
+  `static_structure` is given, the averaged reference structure.
 
 ## Provenance rules
 

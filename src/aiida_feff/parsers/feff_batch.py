@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import traceback
+from typing import Any
 
 from aiida.engine import ExitCode
 from aiida.parsers import Parser
-from typing_extensions import Any
 
 from aiida_feff.calculations.feff import (
     FEFF_CHI_FILE,

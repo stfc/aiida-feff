@@ -16,6 +16,7 @@ purely from stored outputs and the ensemble archive:
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -443,6 +444,181 @@ def summarise(
     )
 
 
+_COMPARISON_LABELS = frozenset({"ExafsComparisonWorkChain", "StaticFitWorkChain"})
+
+
+@dataclass(frozen=True)
+class ComparisonSummary:
+    """Compact summary of an :class:`ExafsComparisonWorkChain` or :class:`StaticFitWorkChain`."""
+
+    pk: int | None
+    uuid: str
+    process_label: str
+    status: str
+    exit_code: int | None
+    exit_message: str | None
+    diagnosis: ExitDiagnosis | None
+    fit: dict[str, Any] | None
+    site_groups: dict[str, Any] | None
+    site_group_weights: dict[str, Any] | None
+    peaks: tuple[dict[str, Any], ...]
+    comparison: dict[str, Any] | None
+    artifacts: dict[str, Any]
+    parent_uuids: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a strict JSON-serialisable dictionary of the comparison summary."""
+        return to_json_dict(self)
+
+
+def _compact_fit(fit_dict: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract headline fit metrics without dumping full χ(k)/χ(R) curve arrays."""
+    keys = (
+        "fit_type",
+        "fit_space",
+        "ft_params",
+        "rrange",
+        "kweights",
+        "rmax_valid",
+        "params",
+        "rfactor",
+        "rfactor_r",
+        "rfactor_k",
+        "chi_square",
+        "chi2_reduced",
+        "n_idp",
+        "nvarys",
+        "success",
+        "sigma2_mode",
+        "deltar_mode",
+        "n_absorbers",
+        "truncation_fraction",
+        "units",
+    )
+    return {k: fit_dict[k] for k in keys if k in fit_dict}
+
+
+def summarise_comparison(node: orm.ProcessNode) -> ComparisonSummary:
+    """Return a compact structured summary for a comparison or Fit B workchain.
+
+    Raises:
+        ValueError: If *node* is neither an ``ExafsComparisonWorkChain`` nor a
+            ``StaticFitWorkChain`` node.
+    """
+    label = node.process_label or ""
+    if label not in _COMPARISON_LABELS:
+        raise ValueError(
+            f"summarise_comparison() only supports {sorted(_COMPARISON_LABELS)} nodes; "
+            f"node {node.pk} is {node.process_label!r}."
+        )
+
+    status = derive_status(node)
+    diagnosis = diagnose(node)
+    warnings: list[str] = []
+
+    fit_out_name = "fit_ensemble" if "fit_ensemble" in node.outputs else "fit_static"
+    fit_node = node.outputs[fit_out_name] if fit_out_name in node.outputs else None  # noqa: SIM401
+    fit_raw = fit_node.get_dict() if fit_node is not None else None
+    fit_compact = _compact_fit(fit_raw) if fit_raw is not None else None
+    if fit_raw is not None:
+        warnings.extend(str(w) for w in fit_raw.get("warnings", ()))
+
+    groups_summary: dict[str, Any] | None = None
+    if "site_groups" in node.outputs:
+        g_raw = node.outputs.site_groups.get_dict()
+        groups_summary = {
+            "n_groups": g_raw.get("n_groups"),
+            "n_sites": g_raw.get("n_sites"),
+            "tol": g_raw.get("tol"),
+            "noise_floor": g_raw.get("noise_floor"),
+            "groups": [
+                {
+                    "group_id": g.get("group_id"),
+                    "site_indices": g.get("site_indices"),
+                    "weight": g.get("weight"),
+                    "medoid_site": g.get("medoid_site"),
+                }
+                for g in g_raw.get("groups", ())
+            ],
+        }
+        warnings.extend(str(w) for w in g_raw.get("warnings", ()))
+
+    weights_summary: dict[str, Any] | None = None
+    if "site_group_weights" in node.outputs:
+        w_raw = node.outputs.site_group_weights.get_dict()
+        weights_summary = {
+            "rfactor_md": w_raw.get("rfactor_md"),
+            "rfactor_fit": w_raw.get("rfactor_fit"),
+            "n_groups": w_raw.get("n_groups"),
+            "success": w_raw.get("success"),
+            "weights": w_raw.get("weights"),
+        }
+        warnings.extend(str(w) for w in w_raw.get("warnings", ()))
+
+    peaks_summary: list[dict[str, Any]] = []
+    if "peak_attribution" in node.outputs:
+        a_raw = node.outputs.peak_attribution.get_dict()
+        for peak in a_raw.get("peaks", ()):
+            peaks_summary.append(
+                {
+                    "r_peak": peak.get("r_peak"),
+                    "window": peak.get("window"),
+                    "height": peak.get("height"),
+                    "shares": peak.get("shares"),
+                    "unassigned": peak.get("unassigned"),
+                }
+            )
+        warnings.extend(str(w) for w in a_raw.get("warnings", ()))
+
+    comparison_block: dict[str, Any] | None = None
+    if fit_raw is not None and "comparison" in fit_raw:
+        comp = fit_raw["comparison"]
+        b0 = dict(comp.get("b0", {}))
+        b0.pop("theory", None)
+        comparison_block = {
+            "fit_a": comp.get("fit_a"),
+            "b0": b0,
+            "fit_b": comp.get("fit_b"),
+        }
+
+    artifacts: dict[str, Any] = {}
+    for key in (
+        "experiment",
+        "static_structure",
+        "static_archive",
+        "static_paths",
+        "fit_ensemble",
+        "fit_static",
+        "site_groups",
+        "peak_attribution",
+        "site_group_weights",
+    ):
+        if key in node.outputs:
+            artifacts[key] = _ref(node.outputs[key])
+
+    if status in _FAILURE_STATUSES and diagnosis is not None:
+        warnings.insert(0, diagnosis.cause)
+
+    return ComparisonSummary(
+        pk=node.pk,
+        uuid=node.uuid,
+        process_label=label,
+        status=status,
+        exit_code=node.exit_status,
+        exit_message=node.exit_message,
+        diagnosis=diagnosis,
+        fit=fit_compact,
+        site_groups=groups_summary,
+        site_group_weights=weights_summary,
+        peaks=tuple(peaks_summary),
+        comparison=comparison_block,
+        artifacts=artifacts,
+        parent_uuids=_parent_uuids(node),
+        warnings=tuple(dict.fromkeys(warnings)),
+    )
+
+
 def _optional_array(values: np.ndarray | None) -> np.ndarray | None:
     return None if values is None else np.asarray(values)
 
@@ -460,10 +636,12 @@ def _finite(value: Any) -> float | None:
 
 __all__ = [
     "ArtifactRef",
+    "ComparisonSummary",
     "EnsembleSummary",
     "FIRST_SHELL_R_WINDOW",
     "SCHEMA_VERSION",
     "TASK_ID",
     "derive_status",
     "summarise",
+    "summarise_comparison",
 ]

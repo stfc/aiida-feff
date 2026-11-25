@@ -39,22 +39,31 @@ def test_import_energy_mu_runs_larch_autobk(tmp_path):
 
 
 def test_scaled_chi_arrays_applies_amplitude_and_energy_shift():
-    """$S_0^2$ scales amplitude and ΔE₀ shifts k through kinetic energy."""
+    """$S_0^2$ scales amplitude and ΔE₀ shifts k through kinetic energy (Larch sign)."""
     from aiida_feff.calcfunctions.experimental import scaled_chi_arrays
 
-    # Shift by exactly hbar^2/2m (3.80998 eV.A^2), asserted as a literal so the
-    # test cannot pass with a wrong constant: importing the constant it checks
-    # would make any value self-consistent.
+    # Shift by -hbar^2/2m (-3.80998 eV.A^2), asserted as a literal so the
+    # test cannot pass with a wrong constant.
     k, chi = scaled_chi_arrays(
+        np.array([0.0, 1.0, 2.0]),
+        np.array([1.0, 2.0, 3.0]),
+        s02=0.5,
+        e0_shift=-3.8099821,
+    )
+
+    # k' = sqrt(k^2 + dE0 / (hbar^2/2m)) = sqrt(k^2 - 1); k=0 falls below threshold.
+    np.testing.assert_allclose(k, [0.0, np.sqrt(3.0)], atol=1e-4)
+    np.testing.assert_allclose(chi, [1.0, 1.5])
+
+    # Positive shift moves k upward without dropping points.
+    k_pos, chi_pos = scaled_chi_arrays(
         np.array([0.0, 1.0, 2.0]),
         np.array([1.0, 2.0, 3.0]),
         s02=0.5,
         e0_shift=3.8099821,
     )
-
-    # k' = sqrt(k^2 - 1); the k=0 point falls below the shifted threshold.
-    np.testing.assert_allclose(k, [0.0, np.sqrt(3.0)], atol=1e-4)
-    np.testing.assert_allclose(chi, [1.0, 1.5])
+    np.testing.assert_allclose(k_pos, [1.0, np.sqrt(2.0), np.sqrt(5.0)], atol=1e-4)
+    np.testing.assert_allclose(chi_pos, [0.5, 1.0, 1.5])
 
 
 def test_hbar_squared_over_2m_matches_the_literature_value():
@@ -82,9 +91,9 @@ class TestScaleSimulatedSpectrum:
 
         from aiida_feff.calcfunctions.experimental import scale_simulated_spectrum
 
-        out = scale_simulated_spectrum(self._node().store(), Dict({"e0_shift": 5.0}))
+        out = scale_simulated_spectrum(self._node().store(), Dict({"e0_shift": -5.0}))
         n_k = len(out.get_array("k"))
-        assert n_k < 121, "a positive e0_shift must drop sub-threshold points"
+        assert n_k < 121, "a negative e0_shift must drop sub-threshold points"
         assert len(out.get_array("chi_k")) == n_k
         assert len(out.get_array("chi_k_std")) == n_k
 
@@ -93,7 +102,7 @@ class TestScaleSimulatedSpectrum:
 
         from aiida_feff.calcfunctions.experimental import scale_simulated_spectrum
 
-        out = scale_simulated_spectrum(self._node().store(), Dict({"e0_shift": 5.0}))
+        out = scale_simulated_spectrum(self._node().store(), Dict({"e0_shift": -5.0}))
         assert len(out.get_array("energy")) == 50
 
     def test_s02_scales_chi(self, aiida_profile):

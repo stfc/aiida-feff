@@ -128,9 +128,18 @@ def known_processes() -> tuple[type[Process], ...]:
     from aiida_feff.calculations.feff import FeffCalculation
     from aiida_feff.calculations.feff_batch import FeffBatchCalculation
     from aiida_feff.workflows.chir import ChirWorkChain
+    from aiida_feff.workflows.comparison import ExafsComparisonWorkChain
     from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
+    from aiida_feff.workflows.fit_static import StaticFitWorkChain
 
-    return (EnsembleExafsWorkChain, ChirWorkChain, FeffCalculation, FeffBatchCalculation)
+    return (
+        EnsembleExafsWorkChain,
+        ChirWorkChain,
+        ExafsComparisonWorkChain,
+        StaticFitWorkChain,
+        FeffCalculation,
+        FeffBatchCalculation,
+    )
 
 
 def _resolve_process_class(process: type[Process] | str) -> type[Process] | None:

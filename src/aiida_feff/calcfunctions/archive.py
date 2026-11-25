@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from aiida.engine import calcfunction
+from aiida.orm import Float
 from md_exafs.execution import merge_shards
 
 from aiida_feff.data.archive import ExafsArchiveData
@@ -14,12 +15,14 @@ from aiida_feff.versions import VERSIONS_ATTR, dependency_versions
 
 
 @calcfunction
-def merge_exafs_shards(**shards) -> ExafsArchiveData:
+def merge_exafs_shards(radius: Float | None = None, **shards) -> ExafsArchiveData:
     """Merge K batch shards into a single consolidated ensemble archive.
 
-    Keyword arguments must be
+    Keyword arguments (other than optional ``radius``) must be
     :class:`~aiida_feff.data.archive.ExafsArchiveData` nodes, passed by keyword
     (``shard_0=s0, shard_1=s1, …``) so that AiiDA builds the provenance links.
+    Passing ``radius`` records the FEFF cluster radius in the v4 archive so
+    downstream fitting and attribution can enforce ``rmax_valid``.
     """
     if not shards:
         raise ValueError("No ExafsArchiveData shards supplied for merging.")
@@ -34,12 +37,19 @@ def merge_exafs_shards(**shards) -> ExafsArchiveData:
             shard_paths.append(s_path)
 
         out_ensemble = tmp_p / "ensemble_results.h5"
-        merge_shards(shard_paths, ensemble_path=out_ensemble)
+        merge_shards(
+            shard_paths,
+            ensemble_path=out_ensemble,
+            radius=float(radius.value) if radius is not None else None,
+        )
 
         out = ExafsArchiveData(file=str(out_ensemble))
         ft_params = out.fourier_params
         if ft_params is not None:
             out.base.attributes.set("fourier_params", ft_params)
+        if out.radius is not None:
+            out.base.attributes.set("radius", out.radius)
+        out.base.attributes.set("format_version", out.format_version)
         out.base.attributes.set(VERSIONS_ATTR, dependency_versions())
         return out
 

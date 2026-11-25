@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import io
 import traceback
+from typing import Any
 
 import numpy as np
 from aiida.engine import ExitCode
 from aiida.orm import SinglefileData
 from aiida.parsers import Parser
-from typing_extensions import Any
 
 from aiida_feff.calculations.feff import (
     FEFF_CHI_FILE,

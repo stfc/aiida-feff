@@ -955,6 +955,7 @@ class EnsembleExafsWorkChain(WorkChain):
             return self.exit_codes.ERROR_NO_ARCHIVE.format(n_ok=n_ok)  # type: ignore[no-any-return]
 
         ensemble_archive = merge_exafs_shards(
+            radius=orm.Float(self.inputs.parameters.radius),
             metadata={
                 "call_link_label": "merge_shards",
                 "label": "ensemble_archive",

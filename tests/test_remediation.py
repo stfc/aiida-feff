@@ -19,7 +19,9 @@ from aiida_feff.remediation import (
     known_processes,
 )
 from aiida_feff.workflows.chir import ChirWorkChain
+from aiida_feff.workflows.comparison import ExafsComparisonWorkChain
 from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
+from aiida_feff.workflows.fit_static import StaticFitWorkChain
 
 #: Codes below this are aiida-core's own (generic and scheduler).
 PLUGIN_STATUS_FLOOR = 200
@@ -41,7 +43,14 @@ def _guidance(process) -> dict:
 
 
 def test_known_processes():
-    expected = (EnsembleExafsWorkChain, ChirWorkChain, FeffCalculation, FeffBatchCalculation)
+    expected = (
+        EnsembleExafsWorkChain,
+        ChirWorkChain,
+        ExafsComparisonWorkChain,
+        StaticFitWorkChain,
+        FeffCalculation,
+        FeffBatchCalculation,
+    )
     assert expected == PROCESSES
 
 

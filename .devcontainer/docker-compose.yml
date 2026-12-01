@@ -36,7 +36,7 @@ services:
     #
     # mcr.microsoft.com/devcontainers/python:3.12 (multi-arch index digest,
     # so this resolves on both architectures)
-    image: mcr.microsoft.com/devcontainers/python@sha256:a00123df1ec4af04b4013fda8c27438b73b1817a24f6bcd3d61e2f6aa0800302
+    image: mcr.microsoft.com/devcontainers/python@sha256:6e261c4a01a94ab86485a6b9d08083c3e968ea51440c0c24b6efaa771c33312d
     volumes:
       - ..:/workspace:cached
       # Only AiiDA state is persisted. The virtualenv is NOT a volume: see

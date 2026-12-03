@@ -1,8 +1,9 @@
-"""Larch-backed import of experimental XAS spectra.
+"""Larch/md-exafs-backed import and scaling of experimental XAS spectra.
 
-The reader delegates format recognition and Athena project handling to Larch.
-It stores the original upload separately as :class:`~aiida.orm.SinglefileData`
-and materialises a selected spectrum as :class:`~aiida_feff.data.xasdata.XasData`.
+Format recognition, Athena project handling, and background subtraction
+delegate to :func:`md_exafs.experimental.read_experimental_spectrum`, while
+retaining raw ``energy`` / ``mu`` / ``mu0`` arrays on :class:`XasData` when
+present in the uploaded file so μ(E) plotting continues to work.
 """
 
 from __future__ import annotations
@@ -16,10 +17,17 @@ from typing import Any
 import numpy as np
 from aiida.engine import calcfunction
 from aiida.orm import Dict, SinglefileData
-from md_exafs.experimental import scaled_chi_arrays, shifted_k_mask
+from md_exafs.experimental import (
+    list_athena_groups,
+    read_experimental_spectrum,
+    scaled_chi_arrays,
+    shifted_k_mask,
+)
 
 from aiida_feff.data.xasdata import XasData
 from aiida_feff.versions import VERSIONS_ATTR, dependency_versions
+
+_VALID_IMPORT_KEYS = frozenset({"group", "autobk", "labels", "kind"})
 
 
 def list_experimental_groups(source: SinglefileData) -> list[str]:
@@ -30,12 +38,7 @@ def list_experimental_groups(source: SinglefileData) -> list[str]:
     populate a user-interface selector before the import calcfunction runs.
     """
     with _source_path(source) as path:
-        from larch.io import is_athena_project, read_athena
-
-        if not is_athena_project(path):
-            return []
-        project = read_athena(path, do_preedge=False, do_bkg=False)
-        return sorted(name for name in project.__dict__ if not name.startswith("_"))
+        return list_athena_groups(path)
 
 
 @contextmanager
@@ -48,91 +51,8 @@ def _source_path(source: SinglefileData):
         yield str(path)
 
 
-def _import_experimental_spectrum_impl(path: str, parameters: dict[str, Any]) -> XasData:
-    """Read one experimental spectrum using Larch and return an unstored node."""
-    from larch.io import guess_filereader, is_athena_project, read_ascii, read_athena
-
-    selected_group = parameters.get("group") or None
-    labels = parameters.get("labels") or None
-    if isinstance(labels, str):
-        labels = [label.strip() for label in labels.split(",") if label.strip()]
-
-    if is_athena_project(path):
-        project = read_athena(
-            path,
-            match=selected_group,
-            do_preedge=True,
-            do_bkg=bool(parameters.get("autobk", True)),
-        )
-        groups = [
-            value
-            for name, value in project.__dict__.items()
-            if not name.startswith("_") and hasattr(value, "__dict__")
-        ]
-        if not groups:
-            raise ValueError("No spectrum groups found in Athena project.")
-        if len(groups) > 1:
-            available = ", ".join(name for name in project.__dict__ if not name.startswith("_"))
-            raise ValueError(
-                f"Select one Athena group before importing. Available groups: {available}"
-            )
-        group = groups[0]
-        reader_name = "read_athena"
-    else:
-        reader_name = guess_filereader(path)
-        if reader_name == "read_ascii":
-            group = read_ascii(path, labels=labels)
-        else:
-            from larch import io
-
-            group = getattr(io, reader_name)(path)
-
-    return _xas_from_larch_group(group, parameters, reader_name)
-
-
-def _xas_from_larch_group(group: Any, parameters: dict[str, Any], reader_name: str) -> XasData:
-    """Map Larch's energy/mu and k/chi attributes into ``XasData``."""
-    energy = _first_array(group, "energy", "omega")
-    mu = _first_array(group, "mu", "xmu")
-    k = _first_array(group, "k")
-    chi = _first_array(group, "chi", "chi_k")
-
-    if (
-        energy is not None
-        and mu is not None
-        and (k is None or chi is None)
-        and parameters.get("autobk", True)
-    ):
-        from larch.xafs import autobk
-
-        autobk(energy, mu, group=group)
-        k = _first_array(group, "k")
-        chi = _first_array(group, "chi", "chi_k")
-
-    if (energy is None or mu is None) and (k is None or chi is None):
-        available = ", ".join(getattr(group, "array_labels", [])) or "none"
-        raise ValueError(
-            f"Larch could not identify energy/mu or k/chi columns. Detected columns: {available}."
-        )
-
-    out = XasData()
-    if energy is not None and mu is not None:
-        out.set_spectrum(
-            energy,
-            mu,
-            _first_array(group, "mu0"),
-            e0=float(getattr(group, "e0", 0.0)),
-        )
-    if k is not None and chi is not None:
-        out.set_chi(k, chi)
-    out.base.attributes.set("source_kind", "experimental")
-    out.base.attributes.set("larch_reader", reader_name)
-    out.base.attributes.set("larch_import_options", dict(parameters))
-    return out
-
-
 def _first_array(group: Any, *names: str) -> np.ndarray | None:
-    """Return the first finite one-dimensional Larch array among ``names``."""
+    """Return the first non-empty one-dimensional Larch array among ``names``."""
     for name in names:
         value = getattr(group, name, None)
         if value is not None:
@@ -142,14 +62,98 @@ def _first_array(group: Any, *names: str) -> np.ndarray | None:
     return None
 
 
+def _read_raw_energy_mu(
+    path: str,
+    reader_name: str,
+    *,
+    group_name: str | None,
+    labels: list[str] | str | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
+    """Read raw ``(energy, mu, mu0)`` from *path* when present, else ``None``."""
+    from larch import io
+
+    norm_labels = (
+        [label.strip() for label in labels.split(",") if label.strip()]
+        if isinstance(labels, str)
+        else labels
+    )
+    if reader_name == "read_athena":
+        project = io.read_athena(path, match=group_name, do_preedge=False, do_bkg=False)
+        groups = [
+            value
+            for name, value in project.__dict__.items()
+            if not name.startswith("_") and hasattr(value, "__dict__")
+        ]
+        if len(groups) != 1:
+            return None
+        grp = groups[0]
+    elif reader_name == "read_ascii":
+        grp = io.read_ascii(path, labels=norm_labels)
+    else:
+        reader = getattr(io, reader_name, None)
+        if reader is None:
+            return None
+        grp = reader(path)
+
+    energy = _first_array(grp, "energy", "omega")
+    mu = _first_array(grp, "mu", "xmu")
+    if energy is None or mu is None:
+        return None
+    return energy, mu, _first_array(grp, "mu0")
+
+
+def _import_experimental_spectrum_impl(path: str, parameters: dict[str, Any]) -> XasData:
+    """Read one experimental spectrum via ``md_exafs`` and return an unstored ``XasData``."""
+    unknown = sorted(set(parameters) - _VALID_IMPORT_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Unknown experimental import parameter(s): {unknown}. "
+            f"Valid keys: {sorted(_VALID_IMPORT_KEYS)}."
+        )
+
+    selected_group = parameters.get("group") or None
+    autobk = bool(parameters.get("autobk", True))
+    labels = parameters.get("labels") or None
+    kind = parameters.get("kind") or None
+
+    k, chi, meta = read_experimental_spectrum(
+        path,
+        group=selected_group,
+        autobk=autobk,
+        labels=labels,
+        kind=kind,
+    )
+
+    out = XasData()
+    reader_name = str(meta.get("reader", ""))
+    raw_mu = _read_raw_energy_mu(
+        path,
+        reader_name,
+        group_name=meta.get("group", selected_group),
+        labels=labels,
+    )
+    if raw_mu is not None:
+        energy, mu, mu0 = raw_mu
+        e0_val = float(meta["e0"]) if "e0" in meta else 0.0
+        out.set_spectrum(energy, mu, mu0, e0=e0_val)
+
+    out.set_chi(k, chi)
+    out.base.attributes.set("source_kind", "experimental")
+    out.base.attributes.set("larch_reader", reader_name)
+    out.base.attributes.set("larch_import_options", dict(parameters))
+    if "e0" in meta:
+        out.base.attributes.set("e0", float(meta["e0"]))
+    return out
+
+
 @calcfunction
 def scale_simulated_spectrum(simulated: XasData, parameters: Dict) -> XasData:
     """Store a provenance-linked, $S_0^2$/ΔE₀-scaled simulated spectrum.
 
-    A positive ΔE₀ drops the lowest-k points, so every array indexed by k —
+    Follows Larch's sign convention ``k' = sqrt(k² + ΔE₀ / (ħ²/2m))``: a
+    negative ΔE₀ drops the lowest-k points, so every array indexed by k —
     ``chi_k_std`` and any FT result carried on the node — is masked the same
-    way.  Leaving them at full length would produce a node whose arrays no
-    longer line up.
+    way.
     """
     options = parameters.get_dict()
     names = set(simulated.get_arraynames())
@@ -185,11 +189,11 @@ def scale_simulated_spectrum(simulated: XasData, parameters: Dict) -> XasData:
 
 @calcfunction
 def import_experimental_spectrum(source: SinglefileData, parameters: Dict) -> XasData:
-    """Import a Larch-readable experimental spectrum into ``XasData``.
+    """Import a Larch/md-exafs-readable experimental spectrum into ``XasData``.
 
     ``parameters`` may set ``labels`` for plain text columns, ``group`` for an
-    Athena project group, and ``autobk`` to derive χ(k) from μ(E). The original
-    upload is retained as the input provenance node.
+    Athena project group, ``autobk`` to derive χ(k) from μ(E), and ``kind``.
+    The original upload is retained as the input provenance node.
     """
     options = parameters.get_dict()
     with _source_path(source) as path:
@@ -198,3 +202,12 @@ def import_experimental_spectrum(source: SinglefileData, parameters: Dict) -> Xa
     result.base.attributes.set("source_kind", "experimental")
     result.base.attributes.set(VERSIONS_ATTR, dependency_versions())
     return result
+
+
+__all__ = [
+    "import_experimental_spectrum",
+    "list_experimental_groups",
+    "scale_simulated_spectrum",
+    "scaled_chi_arrays",
+    "shifted_k_mask",
+]

@@ -49,7 +49,7 @@ grep -q "path_contributions pk=" serial.log || fail "--store-paths produced no p
 # Both routes end at merge_exafs_shards, so the archive exists either way.
 grep -q "archive pk=" serial.log || fail "serial route produced no archive"
 grep -q "ensemble=True" serial.log || fail "serial archive is not an ensemble archive"
-grep -q "merged from 1 shard(s)" serial.log || fail "serial route wrote no shard"
+grep -q "merged from 1 shard(s)" serial.log || fail "serial route did not write exactly one shard"
 # The Debye-Waller step reads md-exafs' grouped-MSRD dicts by key, and a
 # renamed key there surfaces as a KeyError three quarters of the way through
 # a run that has already spent minutes in FEFF. Assert the line it prints.
@@ -69,7 +69,8 @@ uv run --project "$REPO" python "$REPO/examples/example_ensemble_synthetic.py" \
 grep -q "batch mode: chunks of 2" batch.log || fail "batch mode was not engaged"
 grep -q "archive pk=" batch.log || fail "batch mode produced no consolidated archive"
 grep -q "ensemble=True" batch.log || fail "the archive is not an ensemble archive"
-# 3 snapshots in chunks of 2 is 2 scheduler jobs, which is the point of batching.
+# 3 snapshots in chunks of 2 is 2 scheduler jobs, each writing one shard, which
+# is the point of batching.
 grep -q "merged from 2 shard(s)" batch.log || fail "expected 2 batch shards"
 # Every k must be backed by all 3 snapshots: a resampling regression that drops
 # the top of the grid shows up here as a min below the max.

@@ -298,7 +298,11 @@ def main(
     )
     # Counted from the merge calcfunction's own inputs rather than guessed
     # from child labels, so this cannot drift from what was actually merged.
-    n_shards = len(archive.creator.base.links.get_incoming(link_type=LinkType.INPUT_CALC).all())
+    # ``radius`` is an input link too, but it is a Float and not a shard.
+    n_shards = sum(
+        link.link_label != "radius"
+        for link in archive.creator.base.links.get_incoming(link_type=LinkType.INPUT_CALC).all()
+    )
     click.echo(f"    merged from {n_shards} shard(s)")
 
     # Grab merged path contributions node (present when --store-paths is enabled).

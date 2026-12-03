@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from aiida.orm import SinglefileData
@@ -97,6 +97,48 @@ class ExafsArchiveData(SinglefileData):
     def chir_mag(self) -> np.ndarray | None:
         """Fourier transform magnitude |χ(R)|."""
         return ArchiveReader(self._cached_path()).chir_mag
+
+    @property
+    def fourier_params(self) -> dict[str, Any] | None:
+        """Fourier-transform parameters recorded for this archive, or ``None``.
+
+        Prefers the ``fourier_params`` node attribute stamped by
+        :func:`~aiida_feff.calcfunctions.archive.merge_exafs_shards`, falling
+        back to :attr:`md_exafs.hdf5.ArchiveReader.fourier_params`.
+        """
+        recorded = self.base.attributes.get("fourier_params", None)
+        if recorded is not None:
+            return dict(recorded)
+        reader_params = ArchiveReader(self._cached_path()).fourier_params
+        return dict(reader_params) if reader_params else None
+
+    @property
+    def radius(self) -> float | None:
+        """FEFF cluster radius recorded in this archive (Å), or ``None``."""
+        recorded = self.base.attributes.get("radius", None)
+        if recorded is not None:
+            return float(recorded)
+        val = ArchiveReader(self._cached_path()).radius
+        return float(val) if val is not None else None
+
+    @property
+    def format_version(self) -> int:
+        """HDF5 archive schema version (v4 includes ``/top_paths`` and ``radius``)."""
+        recorded = self.base.attributes.get("format_version", None)
+        if recorded is not None:
+            return int(recorded)
+        val = ArchiveReader(self._cached_path()).format_version
+        return int(val) if val is not None else 0
+
+    @property
+    def n_tasks(self) -> int:
+        """Number of (frame, site) tasks stored in the archive."""
+        val = ArchiveReader(self._cached_path()).n_tasks
+        return int(val) if val is not None else 0
+
+    def get_top_paths(self) -> list[dict[str, Any]]:
+        """Return the top ranked scattering path clusters (archive format >= 4)."""
+        return list(ArchiveReader(self._cached_path()).get_top_paths())
 
     def iter_paths(self) -> list[PathResult]:
         """Return all scattering paths stored in the archive."""

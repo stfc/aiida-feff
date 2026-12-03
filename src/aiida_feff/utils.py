@@ -1,5 +1,7 @@
 """Miscellaneous utilities for aiida-feff.
 
+trajectory_frame_indices
+    Which trajectory frames the ensemble workchain computes.
 trajectory_to_structures
     Split an AiiDA TrajectoryData into a list of StructureData nodes.
 split_trajectory
@@ -16,6 +18,22 @@ from aiida.orm import Dict, StructureData
 # ---------------------------------------------------------------------------
 # Trajectory → list of StructureData
 # ---------------------------------------------------------------------------
+
+
+def trajectory_frame_indices(
+    trajectory, step_ids: list[int] | None = None, sample_interval: int = 1
+) -> list[int]:
+    """Return the sorted array indices of the frames an ensemble run computes.
+
+    ``step_ids`` wins over ``sample_interval``, as in the workchain. Frames are
+    keyed by index, so a repeated step ID is one frame, and frames run in
+    trajectory order whatever order ``step_ids`` came in. IDs are not checked
+    here; an unknown one raises from the trajectory.
+    """
+    if step_ids is not None:
+        return sorted({trajectory.get_index_from_stepid(s) for s in step_ids})
+    n_steps = trajectory.get_shape("positions")[0]
+    return list(range(0, n_steps, sample_interval))
 
 
 def trajectory_to_structures(

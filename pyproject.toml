@@ -14,26 +14,25 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Framework :: AiiDA",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 keywords = ["aiida", "feff", "exafs", "xas", "md-exafs", "larch", "xraylarch", "ase", "pymatgen"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "aiida-core>=2.3,<3",
     "numpy>=1.21",
     "pymatgen>=2024.1,<2026",
     "ase>=3.22",
     "xraylarch>=0.9.80",
-    "h5py>=3.0",
+    "h5py>=3.5",
     # Capped: aiida-feff re-exports md-exafs' physics functions directly, so a
     # minor release there changes this package's numerical output. The cap
     # forces the bump to be a deliberate PR that runs the larch oracle tests
     # before users see it.
-    "md-exafs>=0.3.0,<0.4",
+    "md-exafs>=0.3.2,<0.4",
 ]
 
 [project.optional-dependencies]
@@ -74,7 +73,10 @@ Tracker = "https://github.com/stfc/aiida-feff/issues"
 "feff.archive"         = "aiida_feff.data.archive:ExafsArchiveData"
 
 [project.entry-points."aiida.workflows"]
-"feff.ensemble" = "aiida_feff.workflows.ensemble:EnsembleExafsWorkChain"
+"feff.ensemble"   = "aiida_feff.workflows.ensemble:EnsembleExafsWorkChain"
+"feff.chir"       = "aiida_feff.workflows.chir:ChirWorkChain"
+"feff.compare"    = "aiida_feff.workflows.comparison:ExafsComparisonWorkChain"
+"feff.fit_static" = "aiida_feff.workflows.fit_static:StaticFitWorkChain"
 
 [project.entry-points."aiida.cmdline.data"]
 "feff" = "aiida_feff.cli:cmd_feff"
@@ -83,7 +85,7 @@ Tracker = "https://github.com/stfc/aiida-feff/issues"
 where = ["src"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 100
 exclude = [
     ".git",

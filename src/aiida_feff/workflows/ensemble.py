@@ -19,6 +19,8 @@ Workflow
    with :func:`~aiida_feff.calcfunctions.archive.merge_exafs_shards`, then
    project the averages it holds into ``averaged_xas`` with
    :func:`~aiida_feff.calcfunctions.larch.archive_to_averaged_xas`.
+8. Fourier-transform the grand average with md-exafs' default parameters
+   (:func:`~aiida_feff.calcfunctions.larch.chi_k_to_r`) into ``chir``.
 
 The batch route gets its shards from the remote driver and the serial route
 builds one with :func:`~aiida_feff.calcfunctions.archive.create_serial_shard`,
@@ -30,6 +32,7 @@ Multi-site outputs
 ``archive``                 consolidated ensemble HDF5; the node to read
 ``averaged_xas.site_NNNN``  per-site average, projected from ``archive``
 ``averaged_xas.all``        grand average over all sites and all frames
+``chir``                    chi(R) of ``averaged_xas.all`` at md-exafs' default FT parameters
 ``path_contributions``      merged HDF5; filter by ``site_idx`` column post-hoc
 
 Exit codes
@@ -43,13 +46,15 @@ from __future__ import annotations
 
 import logging
 import typing as t
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 
 from aiida import orm
-from aiida.engine import ToContext, WorkChain, if_
+from aiida.engine import ProcessBuilder, ToContext, WorkChain, if_
 from aiida.engine.processes.ports import PORT_NAMESPACE_SEPARATOR
 
 from aiida_feff.calcfunctions.archive import create_serial_shard, merge_exafs_shards
-from aiida_feff.calcfunctions.larch import archive_to_averaged_xas
+from aiida_feff.calcfunctions.larch import FT_DEFAULTS, archive_to_averaged_xas, chi_k_to_r
 from aiida_feff.calcfunctions.path_contributions import merge_path_contributions
 from aiida_feff.calculations.feff import CONTROL_NO_POT, CONTROL_POT_ONLY, FeffCalculation
 from aiida_feff.calculations.feff_batch import FeffBatchCalculation, _snap_label
@@ -57,6 +62,14 @@ from aiida_feff.data.archive import ExafsArchiveData
 from aiida_feff.data.parameters import FeffParameters
 from aiida_feff.data.pathcontributions import PathContributionsData
 from aiida_feff.data.xasdata import XasData
+from aiida_feff.plan import (
+    DEFAULT_FEFF_RESOURCES,
+    reject_negative_indices,
+    resolve_absorber_sites,
+    resolve_ensemble_plan,
+)
+from aiida_feff.protocols import DEFAULT_PROTOCOL, build_ensemble_builder
+from aiida_feff.remediation import ExitCodeGuidance
 from aiida_feff.utils import (
     frame_label,
     sort_frame_labels,
@@ -66,101 +79,8 @@ from aiida_feff.utils import (
 
 logger = logging.getLogger(__name__)
 
-# Warn when this many absorber sites are selected (can produce huge fan-outs).
-# ponytail: matches alc-dls-exafs LARGE_NUMBER_OF_SITES; upgrade to batching if needed
-_LARGE_N_SITES = 20
-
-
-def _reject_negative_indices(spec: int | str | list) -> None:
-    """Raise if an absorber spec contains a negative absolute index.
-
-    md-exafs resolves negative indices with Python semantics, which is convenient
-    on a command line but wrong for a provenance-tracked input: the stored spec
-    would no longer identify the site that was computed.
-    """
-    if isinstance(spec, bool):
-        raise ValueError(f"absorbing_atoms must be int, str, or list[int]; got {type(spec)}")
-    if isinstance(spec, int):
-        candidates: list[int] = [spec]
-    elif isinstance(spec, list | tuple):
-        candidates = [int(x) for x in spec]
-    elif isinstance(spec, str) and ":" not in spec:
-        parts = [part.strip() for part in spec.split(",") if part.strip()]
-        try:
-            # Only an all-integer spec is an index list; anything else is an
-            # element symbol and has no indices to check.
-            candidates = [int(part) for part in parts]
-        except ValueError:
-            candidates = []
-    else:
-        candidates = []
-
-    negative = [i for i in candidates if i < 0]
-    if negative:
-        raise ValueError(
-            f"Absorber indices must be non-negative; got {negative}. "
-            "Negative (Python-style) indexing is rejected because the stored "
-            "input would not identify the site that was computed."
-        )
-
-
-def _resolve_absorber_sites(
-    structure: orm.StructureData,
-    spec: int | str | list,
-) -> list[int]:
-    """Resolve absorber specification to a validated list of 0-based atom indices.
-
-    Delegates the resolution itself to :func:`md_exafs.resolve_frame_absorbers`
-    (ADR 0008) so that the plugin and the core engine agree on what a given
-    specification means.
-
-    Accepted formats (all validated to be single-species):
-
-    - ``int``            -- single absolute index, e.g. ``0``
-    - ``list[int]``      -- explicit absolute indices, e.g. ``[0, 4, 8]``
-    - ``"Cu"``           -- element symbol → all matching indices
-    - ``"0,1,2"``        -- comma-separated absolute indices as a string
-    - ``"Cu:0,1"``       -- element symbol + relative indices within that element
-                            (e.g. ``"Cu:0,1"`` → 1st and 2nd Cu atoms)
-
-    Unlike bare md-exafs, **negative indices are rejected**.  The specification is
-    stored verbatim in the provenance graph, so ``-1`` would record an input that
-    does not match the site actually computed.
-
-    Parameters
-    ----------
-    structure:
-        Reference structure (used to resolve element symbol to indices).
-    spec:
-        Absorber specification in any of the formats above.
-
-    Returns:
-    -------
-    list[int]
-        Validated absolute indices, all the same element.
-
-    Raises:
-    ------
-    ValueError
-        If indices are negative or out of range, the spec is empty or ambiguous,
-        or the selected atoms belong to more than one element.
-    """
-    from md_exafs.selection import resolve_frame_absorbers
-
-    _reject_negative_indices(spec)
-
-    pmg_structure = structure.get_pymatgen_structure()
-    symbols = [site.species_string for site in pmg_structure.sites]
-    indices = resolve_frame_absorbers(symbols, spec)
-
-    if len(indices) > _LARGE_N_SITES:
-        logger.warning(
-            "Number of absorber sites (%d) is large — this will produce a very "
-            "large fan-out. Consider passing an explicit subset of indices.",
-            len(indices),
-        )
-
-    return indices
+_reject_negative_indices = reject_negative_indices
+_resolve_absorber_sites = resolve_absorber_sites
 
 
 class EnsembleExafsWorkChain(WorkChain):
@@ -219,6 +139,14 @@ class EnsembleExafsWorkChain(WorkChain):
             Average over all frames for absorber site index NNNN.
         ``averaged_xas.all`` — :class:`~aiida_feff.data.xasdata.XasData`
             Grand average over all sites and all frames.
+    chir : :class:`~aiida.orm.ArrayData`, optional
+        χ(R) of ``averaged_xas.all`` from
+        :func:`~aiida_feff.calcfunctions.larch.chi_k_to_r`, transformed with
+        the md-exafs defaults (``FT_DEFAULTS``).  Arrays ``r``, ``chir_mag``,
+        ``chir_re``, ``chir_im``; the resolved parameters, including
+        ``kweight``, are in the ``fourier_params`` attribute.  Absent if the
+        transform raised.  For other parameters run
+        :class:`~aiida_feff.workflows.chir.ChirWorkChain` on ``averaged_xas``.
     n_failed : :class:`~aiida.orm.Int`
         Number of (frame, site) calculations that failed.
     path_contributions : :class:`~aiida_feff.data.pathcontributions.PathContributionsData`, optional
@@ -258,6 +186,115 @@ class EnsembleExafsWorkChain(WorkChain):
         per_site = {k: v for k, v in wc.outputs.averaged_xas.items() if k != "all"}
         overall  = wc.outputs.averaged_xas.all
     """
+
+    EXIT_CODE_GUIDANCE = MappingProxyType(
+        {
+            300: ExitCodeGuidance(
+                cause="Every snapshot calculation failed, so there is nothing to average.",
+                remedy=(
+                    "Inspect the failed child processes listed in the diagnosis or report. "
+                    "Fix the root cause shown in the first failed child, then resubmit. "
+                    "No averaged_xas or archive exists; n_failed is set."
+                ),
+            ),
+            301: ExitCodeGuidance(
+                cause=(
+                    "Some (frame, site) runs failed. A failed batch job counts all of its "
+                    "pairs as failed. Failed absorber sites from potential pre-computation "
+                    "are counted too."
+                ),
+                remedy=(
+                    "The outputs are usable: averaged_xas and archive average the surviving "
+                    "snapshots. Read n_failed against the total and check chi_k_count on "
+                    "averaged_xas.all. If the loss is large, fix the child failure cause and "
+                    "resubmit before using the result."
+                ),
+                outputs_usable=True,
+            ),
+            302: ExitCodeGuidance(
+                cause=(
+                    "Potential pre-computation (CONTROL 1 1 1 0 0 0) failed for every absorber "
+                    "site, so no snapshot was submitted."
+                ),
+                remedy=(
+                    "Inspect the failed potentials child: its own exit status says why "
+                    "(310, 311 or 400 on FeffCalculation). If only some sites fail, they are "
+                    "dropped and counted in n_failed (exit 301) instead."
+                ),
+            ),
+            303: ExitCodeGuidance(
+                cause=(
+                    "batch_size was set without python_code. Batch mode needs python_code as "
+                    "the Python interpreter that runs the batch driver."
+                ),
+                remedy=(
+                    "Pass python_code, a Python 3 code on the cluster with md-exafs installed. "
+                    "Or leave batch_size unset to run one FeffCalculation per pair."
+                ),
+            ),
+            304: ExitCodeGuidance(
+                cause=(
+                    "Snapshot spectra were produced, but no batch_shard.h5 reached "
+                    "merge_exafs_shards. The shard is the only input to the ensemble average, "
+                    "so there is no archive and no averaged_xas."
+                ),
+                remedy=(
+                    "Read batch_err.log on the batch child (FeffBatchCalculation). Look for "
+                    "'collect_task_into_shard failed' or a shard write error. If md-exafs is "
+                    "missing from python_code, the batch child reports 301 instead."
+                ),
+            ),
+        }
+    )
+
+    @classmethod
+    def get_builder_from_protocol(
+        cls,
+        code: orm.AbstractCode,
+        *,
+        trajectory: orm.TrajectoryData | None = None,
+        structures: Mapping[str, orm.StructureData] | Sequence[orm.StructureData] | None = None,
+        absorber: int | str | Sequence[int],
+        edge: str,
+        protocol: str = DEFAULT_PROTOCOL,
+        overrides: Mapping[str, t.Any] | None = None,
+    ) -> ProcessBuilder:
+        """Return a validated, unstored builder configured from a named protocol.
+
+        Args:
+            code: FEFF executable.
+            trajectory: MD trajectory to split into snapshots. Give this **or**
+                ``structures``.
+            structures: Snapshots keyed by frame label, or a sequence whose labels
+                are generated. Give this **or** ``trajectory``.
+            absorber: Absorber site (int, element symbol, ``"Cu:0,1"``, or
+                sequence of indices). Negative indices are rejected.
+            edge: Absorption edge, e.g. ``"K"``.
+            protocol: Protocol name; see :func:`aiida_feff.protocols.list_protocols`.
+            overrides: Mapping mirroring this WorkChain's input namespace, e.g.
+                ``{"parameters": {"radius": 6.0}, "sample_interval": 5,
+                "batch_size": 32, "python_code": py, "options": {...}}``.
+        """
+        return build_ensemble_builder(
+            cls,
+            code,
+            trajectory=trajectory,
+            structures=structures,
+            absorber=absorber,
+            edge=edge,
+            protocol=protocol,
+            overrides=overrides,
+        )
+
+    @staticmethod
+    def _validate_inputs(value, port_namespace) -> str | None:
+        """Reject invalid input combinations before submission."""
+        if value is None:
+            return None
+        _plan, errors, _warnings = resolve_ensemble_plan(value, spec_inputs=port_namespace)
+        if errors:
+            return "; ".join(issue.message for issue in errors)
+        return None
 
     @classmethod
     def define(cls, spec) -> None:
@@ -422,6 +459,15 @@ class EnsembleExafsWorkChain(WorkChain):
             required=False,
             help="Consolidated ensemble archive containing averaged spectra and paths (ADR 0004).",
         )
+        spec.output(
+            "chir",
+            valid_type=orm.ArrayData,
+            required=False,
+            help=(
+                "χ(R) of the grand average at the default FT parameters (arrays r, chir_mag, "
+                "chir_re, chir_im; parameters in the 'fourier_params' attribute)."
+            ),
+        )
 
         spec.exit_code(300, "ERROR_ALL_FAILED", message="All snapshot FEFF calculations failed.")
         spec.exit_code(
@@ -468,58 +514,41 @@ class EnsembleExafsWorkChain(WorkChain):
             step.average_results,
         )
 
+        spec.inputs.validator = cls._validate_inputs
+
     # ------------------------------------------------------------------
     # Steps
     # ------------------------------------------------------------------
 
     def validate_inputs(self) -> None:
-        """Load/split structure nodes into context."""
-        if "structures" in self.inputs and "trajectory" in self.inputs:
-            raise ValueError("Supply either 'structures' namespace or 'trajectory', not both.")
+        """Load/split structure nodes into context from the validated input plan."""
+        plan, errors, _warnings = resolve_ensemble_plan(self.inputs)
+        if errors or plan is None:
+            raise ValueError("; ".join(issue.message for issue in errors) or "Invalid inputs.")
 
-        if "trajectory" in self.inputs:
+        if plan.source == "trajectory":
             traj = self.inputs.trajectory
             n_steps = len(traj.get_array("positions"))
-            if "step_ids" in self.inputs:
-                step_ids = self.inputs.step_ids.get_list()
-                if not step_ids:
-                    raise ValueError("At least one trajectory step ID must be supplied.")
-                invalid_ids = [step_id for step_id in step_ids if step_id not in traj.get_stepids()]
-                if invalid_ids:
-                    raise ValueError(f"Unknown trajectory step IDs: {invalid_ids}")
-                indices = [traj.get_index_from_stepid(step_id) for step_id in step_ids]
-            else:
-                interval = self.inputs.sample_interval.value
-                indices = list(range(0, n_steps, interval))
-
+            assert plan.frame_indices is not None
             # split_trajectory is a @calcfunction: each StructureData gets a
             # CREATE link back to the TrajectoryData in the provenance graph.
-            result = split_trajectory(traj, orm.Dict({"step_ids": indices}))
+            result = split_trajectory(traj, orm.Dict({"step_ids": list(plan.frame_indices)}))
             # Numeric, not lexicographic: 'frame_10' sorts before 'frame_2'
             # as a string, which would silently reorder the trajectory.
             structures: list[orm.StructureData] = [
                 result[k] for k in sort_frame_labels(result.keys())
             ]
             self.report(f"Trajectory has {n_steps} frames; selected {len(structures)} snapshot(s).")
-        elif "structures" in self.inputs and len(self.inputs.structures) > 0:
-            structures = [
-                self.inputs.structures[k] for k in sort_frame_labels(self.inputs.structures.keys())
-            ]
+        else:
+            assert plan.frame_labels is not None
+            structures = [self.inputs.structures[k] for k in plan.frame_labels]
             # Ensure all nodes are stored before placing in ctx (checkpoint safety).
             structures = [s if s.is_stored else s.store() for s in structures]
-        else:
-            raise ValueError("Either 'structures' namespace or 'trajectory' must be supplied.")
 
         self.ctx.structures = structures
         self.report(f"Validated {len(structures)} snapshot structure(s).")
 
-        # Resolve absorber sites (backwards-compat: fall back to absorbing_atom)
-        params_dict = self.inputs.parameters.get_dict()
-        absorbing_atoms = params_dict.get("absorbing_atoms", None)
-        if absorbing_atoms is not None:
-            site_indices = _resolve_absorber_sites(structures[-1], absorbing_atoms)
-        else:
-            site_indices = [int(params_dict.get("absorbing_atom", 0))]
+        site_indices = list(plan.site_indices)
         self.ctx.site_indices = site_indices
         self.ctx.initial_site_indices = list(site_indices)
         self.ctx.n_failed_precompute = 0
@@ -542,7 +571,7 @@ class EnsembleExafsWorkChain(WorkChain):
         """
         options: dict[str, t.Any] = self.inputs.get("options", orm.Dict()).get_dict()
         if "resources" not in options:
-            options["resources"] = {"num_machines": 1}
+            options["resources"] = dict(DEFAULT_FEFF_RESOURCES)
         return options
 
     def precompute_potentials_step(self):
@@ -925,6 +954,7 @@ class EnsembleExafsWorkChain(WorkChain):
             return self.exit_codes.ERROR_NO_ARCHIVE.format(n_ok=n_ok)  # type: ignore[no-any-return]
 
         ensemble_archive = merge_exafs_shards(
+            radius=orm.Float(self.inputs.parameters.radius),
             metadata={
                 "call_link_label": "merge_shards",
                 "label": "ensemble_archive",
@@ -948,6 +978,23 @@ class EnsembleExafsWorkChain(WorkChain):
         )
         for key, xas_node in averaged_nodes.items():
             self.out(f"averaged_xas.{key}", xas_node)
+
+        # chi(R) is derived from outputs already attached, so a failed
+        # transform must not turn a finished ensemble into an excepted one.
+        try:
+            chir = chi_k_to_r(
+                averaged_nodes["all"],
+                orm.Dict(dict(FT_DEFAULTS)),
+                metadata={  # type: ignore[call-arg]
+                    "call_link_label": "fourier_transform",
+                    "label": "chir_default_ft",
+                },
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("chi(R) transform of the grand average failed")
+            self.report("The default chi(R) transform failed; no 'chir' output (see daemon log).")
+        else:
+            self.out("chir", chir)
 
         if "group_label" in self.inputs:
             label = self.inputs.group_label.value

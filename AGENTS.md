@@ -18,16 +18,14 @@ Non-obvious pieces only; the rest is standard AiiDA plugin layout.
 | everything else in `src/` | local AiiDA daemon / interactive session |
 
 The two remote scripts are copied verbatim into the calcjob sandbox and executed
-by an interpreter that has no aiida-core. Keep them to stdlib + numpy + h5py +
-larch, absolute imports only, and self-contained — an `from aiida...` import
-there fails only at runtime, on the cluster, after the queue wait. Tests import
-them by file path via `tests/conftest.py::import_remote_script`.
-
-`_run_batch.py` adds md-exafs to that list, and only it: the shard it writes is
-what the ensemble average is built from, so batch mode cannot deliver without
-it. It checks for the import before starting any FEFF, because the alternative
-is a job that runs the whole batch and then has nothing to hand back.
-`_aggregate_paths.py` has no such dependency.
+by an interpreter that has no aiida-core. Keep them self-contained with absolute
+imports only — an `from aiida...` import there fails only at runtime, on the
+cluster, after the queue wait. Both may use stdlib + numpy + h5py + larch;
+`_run_batch.py` also requires `md-exafs` (because the shard it writes is what
+the ensemble average is built from, so it checks for the import before starting
+any FEFF rather than failing after the whole batch runs), while
+`_aggregate_paths.py` has no `md-exafs` dependency. Tests import both by file
+path via `tests/conftest.py::import_remote_script`.
 
 ## The code/feff_code inversion
 
@@ -35,6 +33,47 @@ is a job that runs the whole batch and then has nothing to hand back.
 **Python interpreter**, and FEFF arrives as `feff_code`. `EnsembleExafsWorkChain`
 swaps them when dispatching. Any new calcjob or workchain step touching batch
 mode inherits this inversion; state which is which in the docstring.
+
+## Headless surface for agents and UIs
+
+Five modules expose the workchain without a notebook or a terminal. Each one
+returns structured data, so callers never parse prose.
+
+- **`plan`**: `resolve_ensemble_plan` returns an `EnsemblePlan`, the single source
+  of truth for schema validation and input resolution. Both
+  `EnsembleExafsWorkChain.spec().inputs.validator`, `get_builder_from_protocol`,
+  `preflight` and `summarise` call into it, so the rules cannot drift apart.
+- **`protocols`**: `EnsembleExafsWorkChain.get_builder_from_protocol` (also
+  `protocols.get_builder_from_protocol`). `fast`, `moderate` and `precise` are
+  read from md-exafs' presets, not restated. `overrides` mirrors the WorkChain's
+  input namespace. Protocols carry no FT settings; FT parameters come from the
+  archive. `feff.ensemble` also stores the grand average's χ(R) as its `chir`
+  output (from `chi_k_to_r` at `FT_DEFAULTS`) and `summarise()` cites it in
+  `artifacts["chir"]`. Other FT parameters go through `feff.chir`
+  (`ChirWorkChain`), because aiida-core cannot submit a process function to the
+  daemon. `merge_exafs_shards` records `radius` and writes v4 archives
+  (`format_version = 4`, with `/top_paths`). Fit B and `rmax_valid` need that
+  radius, and path attribution needs `/top_paths`, so do not drop `radius` from
+  the merge.
+- **`preflight`**: `preflight(builder_or_dict) -> PreflightReport`. It has no side
+  effects and runs the physics checks (cluster census, MIC periodic-image bound,
+  ensemble size, cell and species). It returns the `EnsemblePlan`, with
+  `defaults_used`. Bad user input is reported in `errors`, never raised; only a
+  non-mapping argument raises `TypeError`.
+- **`summary`**: `summarise(node) -> EnsembleSummary`, with `.to_dict()` and the
+  provisional `.to_envelope()` (`schema_version = 1`). It reads `fourier_params`
+  from `ExafsArchiveData.fourier_params`. Exit 301 is reported as `failed` with
+  `partial=True`, not as a success. `summary.summarise_comparison(node)` covers
+  `ExafsComparisonWorkChain` (`feff.compare`) and `StaticFitWorkChain`
+  (`feff.fit_static`), returning a `ComparisonSummary` with `.to_dict()` only;
+  it has no envelope yet.
+- **`remediation`**: each process class owns its `EXIT_CODE_GUIDANCE`, declared
+  next to its `spec.exit_code(...)`. `diagnose(node)` and
+  `describe_exit(process, code)` resolve exit codes and failed children, and
+  return `None` rather than raising for unknown or successful exits.
+
+Keep these modules thin. A rule added to one caller and not to `plan` is the
+drift this layout exists to prevent.
 
 ## FEFF8L assumptions
 
@@ -81,6 +120,14 @@ a generated `feff.inp` across a pymatgen change is still worth doing.
   from 5.5 to md-exafs' 4.0 while `.radius` still reported 5.5, so a defaulted
   value is a quiet choice of how big the calculation is. md-exafs offers 4.0
   and 8.0 as its `quick` and `publication` presets; pick one deliberately.
+- ΔE₀ follows Larch's sign convention, as md-exafs ≥ 0.3.1 implements it:
+  `k' = sqrt(k² + ΔE₀ / (ħ²/2m))`. A negative ΔE₀ drops the lowest-k points.
+  Do not flip the sign to match another code's convention.
+- Fit B (`StaticFitWorkChain`) does not run FEFF outside AiiDA. It reuses a
+  single-structure `EnsembleExafsWorkChain` with `path_cw_threshold = 0.0` and
+  `criteria = "1.0 0.5"`, so static paths get the same submission, provenance and
+  path storage as any other run. MD supplies the thermal σ² and, unless
+  `static_structure` is given, the averaged reference structure.
 
 ## Provenance rules
 

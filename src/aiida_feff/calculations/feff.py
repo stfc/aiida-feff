@@ -6,6 +6,7 @@ import json
 import logging
 from contextlib import contextmanager
 from pathlib import Path
+from types import MappingProxyType
 
 from aiida import orm
 from aiida.common import CalcInfo, CodeInfo, datastructures
@@ -13,6 +14,7 @@ from aiida.engine import CalcJob, CalcJobProcessSpec
 
 from aiida_feff.data.parameters import FeffParameters
 from aiida_feff.data.pathcontributions import PathContributionsData
+from aiida_feff.remediation import ExitCodeGuidance
 from aiida_feff.versions import dependency_versions
 
 logger = logging.getLogger(__name__)
@@ -183,6 +185,7 @@ class FeffCalculation(CalcJob):
     Exit codes
     ----------
     310  FEFF did not produce ``chi.dat``.
+    311  Potentials-only run produced no FEFF output; it did not start.
     400  Unrecoverable parser error.
 
     Input combinations are rejected by the spec validator before a job is
@@ -203,6 +206,43 @@ class FeffCalculation(CalcJob):
         FEFF_FILES_DAT,  # amplitude ranking; small file, kept for provenance
     ]
     _WITHMPI = False  # FEFF is serial by default; set via metadata
+
+    EXIT_CODE_GUIDANCE = MappingProxyType(
+        {
+            310: ExitCodeGuidance(
+                cause=(
+                    "FEFF finished without chi.dat, or chi.dat was present but could not be "
+                    "parsed as chi(k). A potentials-only run does not get this code: it gets "
+                    "success, or 311 if FEFF never started."
+                ),
+                remedy=(
+                    "Read log.dat for the FEFF error (retrieved with the node). A missing or "
+                    "incomplete input, or a FEFF8L-specific problem, usually shows there."
+                ),
+            ),
+            311: ExitCodeGuidance(
+                cause=(
+                    "A potentials-only run (spectrum modules off) wrote no FEFF banner to "
+                    "log.dat, so FEFF never started. Potentials cannot be trusted."
+                ),
+                remedy=(
+                    "Check the FEFF code: the executable path and the module load in its "
+                    "prepend text. Potential files stay on the remote and are not retrieved, "
+                    "so the log is the only evidence."
+                ),
+            ),
+            400: ExitCodeGuidance(
+                cause=(
+                    "The parser raised an exception while reading the retrieved files. "
+                    "The message holds the traceback excerpt."
+                ),
+                remedy=(
+                    "The parser expects FEFF8L output formats (chi.dat, files.dat). A different "
+                    "FEFF version may write something else; check the version in log.dat."
+                ),
+            ),
+        }
+    )
 
     # ------------------------------------------------------------------
     # define

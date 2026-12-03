@@ -11,6 +11,7 @@ from aiida_feff.utils import (
     sort_frame_labels,
     split_trajectory,
     structures_to_trajectory,
+    trajectory_frame_indices,
     trajectory_to_structures,
 )
 
@@ -75,6 +76,35 @@ class TestTrajectoryToStructures:
     def test_selects_only_requested_steps(self, generate_trajectory, aiida_profile):
         traj = generate_trajectory(n_frames=5, reps=1)
         assert len(trajectory_to_structures(traj, step_ids=[0, 3])) == 2
+
+
+class TestTrajectoryFrameIndices:
+    """Frame selection shared by the workchain and its preflight plan."""
+
+    @pytest.fixture
+    def trajectory(self, generate_trajectory, aiida_profile):
+        traj = generate_trajectory(n_frames=5, reps=1)
+        # Step IDs differ from indices, so a test that mixes them up fails.
+        traj.set_array("steps", np.array([10, 20, 30, 40, 50]))
+        return traj
+
+    def test_default_takes_every_frame(self, trajectory):
+        assert trajectory_frame_indices(trajectory) == [0, 1, 2, 3, 4]
+
+    def test_sample_interval_strides_by_index(self, trajectory):
+        assert trajectory_frame_indices(trajectory, sample_interval=2) == [0, 2, 4]
+
+    def test_step_ids_are_matched_to_steps_not_indices(self, trajectory):
+        assert trajectory_frame_indices(trajectory, step_ids=[30, 10]) == [0, 2]
+
+    def test_step_ids_take_precedence_over_sample_interval(self, trajectory):
+        assert trajectory_frame_indices(trajectory, step_ids=[20], sample_interval=2) == [1]
+
+    def test_repeated_step_ids_collapse_to_one_frame(self, trajectory):
+        assert trajectory_frame_indices(trajectory, step_ids=[20, 20, 10]) == [0, 1]
+
+    def test_frames_come_back_in_trajectory_order(self, trajectory):
+        assert trajectory_frame_indices(trajectory, step_ids=[50, 10, 30]) == [0, 2, 4]
 
 
 class TestSplitTrajectory:

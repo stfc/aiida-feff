@@ -24,8 +24,15 @@ including ensemble averaging over MD snapshots via
 | `FeffParameters` | Validated `Dict` subclass for FEFF control cards |
 | `XasData` | `ArrayData` subclass storing χ(k), plus μ(E) on experimental imports |
 | `EnsembleExafsWorkChain` | Fan-out over MD snapshots → one `ExafsArchiveData` and ensemble-averaged χ(k); single-job and batch modes |
+| `ExafsComparisonWorkChain` (`feff.compare`) | Fit A against an experimental spectrum, site grouping, peak attribution and site-group weights |
+| `StaticFitWorkChain` (`feff.fit_static`) | Fit B: single-structure static FEFF paths with MD thermal σ² |
 | `calcfunctions` | Larch post-processing (FT), archive projection, experimental imports |
 | `visualise` | Matplotlib helpers for χ(k) and χ(R) plots |
+| `plan` | Single source of truth for input validation and resolution (`resolve_ensemble_plan`, `EnsemblePlan`) |
+| `protocols` | Named `fast` / `moderate` / `precise` calculation protocols and `get_builder_from_protocol` |
+| `preflight` | Side-effect-free physics and cost checks before submission (`preflight`, `PreflightReport`) |
+| `summary` | Structured result summary of a finished workchain (`summarise`, `EnsembleSummary`) |
+| `remediation` | Exit-code guidance and failure diagnosis (`diagnose`, `describe_exit`) |
 
 ## Installation
 
@@ -392,6 +399,28 @@ chir = chi_k_to_r(xas_data=xas, ft_params=Dict({"kmin":3, "kmax":14, "kweight":2
 # Defaults, including window="kaiser", are in aiida_feff.calcfunctions.larch.FT_DEFAULTS.
 ```
 
+`EnsembleExafsWorkChain` already does this for the grand average at the default
+parameters and returns it as `wc.outputs.chir` (an `ArrayData` with `r`, `chir_mag`,
+`chir_re`, `chir_im`; the resolved parameters, including `kweight`, are in its
+`fourier_params` attribute). The output is absent only if the transform raised.
+
+aiida-core cannot submit a calcfunction to the daemon, so to store a transform with
+other parameters from a submitted process use the `feff.chir` workchain
+(`aiida_feff.workflows.chir.ChirWorkChain`). It takes `xas_data` (for example
+`wc.outputs.averaged_xas.all`) and an optional `ft_params` Dict, rejects unknown keys
+at submission, and returns `chir`:
+
+```python
+from aiida.engine import submit
+from aiida_feff.workflows.chir import ChirWorkChain
+
+node = submit(
+    ChirWorkChain,
+    xas_data=wc.outputs.averaged_xas.all,
+    ft_params=Dict({"kmin": 2, "kmax": 12, "kweight": 3}),
+)
+```
+
 ### 6. Plotting (optional)
 
 ```python
@@ -452,12 +481,120 @@ The resulting σ² values can be passed straight to
 Per-atom B-factors and full U tensors come from the same module via
 `md_exafs.debye_waller.compute_adp_results`.
 
+### 8. Protocols, pre-flight checks, summaries and diagnosis
+
+The same workchain can be built, checked, summarised and diagnosed from a
+script, an agent or a GUI, without parsing log text. Protocols are
+`fast`, `moderate` (default) and `precise`; they fix the cluster radius and
+FEFF cards but not the Fourier-transform settings, which come from the archive.
+
+```python
+from aiida import orm
+from aiida.engine import submit
+from aiida_feff.preflight import preflight
+from aiida_feff.remediation import diagnose
+from aiida_feff.summary import summarise
+from aiida_feff.workflows.ensemble import EnsembleExafsWorkChain
+
+builder = EnsembleExafsWorkChain.get_builder_from_protocol(
+    orm.load_code("feff@localhost"),
+    trajectory=trajectory_node,
+    absorber="Fe",
+    edge="K",
+    protocol="fast",                  # or "moderate" (default), "precise"
+    overrides={"sample_interval": 5},
+)
+
+report = preflight(builder)           # no side effects: nothing stored or submitted
+if not report.ok:
+    raise SystemExit([issue.message for issue in report.errors])
+print(report.plan.n_feff_runs, report.plan.defaults_used)
+
+wc = submit(builder)
+
+# Once the workchain has terminated:
+summary = summarise(wc)
+print(summary.status, summary.partial)  # exit 301 → "failed" with partial=True
+print(summary.to_envelope())            # provisional agent envelope, schema_version 1
+
+if summary.status == "failed":
+    diag = diagnose(wc)
+    if diag is not None:
+        print(diag.cause, diag.remedy)
+```
+
+### 9. Experimental fitting and peak attribution (`feff.compare`, `feff.fit_static`)
+
+Fit A compares a consolidated ensemble archive with a measured spectrum. It
+fits a global S₀² and ΔE₀, groups sites by their χ(R), attributes χ(R) peaks,
+and fits simplex-constrained site-group weights when there are at least two
+groups. Supply exactly one of `experiment` (`XasData`) or `experiment_file`
+(`SinglefileData`, with `import_params`). Path-level attribution needs the v4
+`/top_paths` table. If `by` is not set, attribution uses paths when that table
+exists and sites otherwise.
+
+```python
+from aiida import orm
+from aiida.engine import submit
+from aiida_feff.summary import summarise_comparison
+from aiida_feff.workflows.comparison import ExafsComparisonWorkChain
+
+builder = ExafsComparisonWorkChain.get_builder()
+builder.archive = wc.outputs.archive
+builder.experiment_file = orm.SinglefileData(file="Fe_K_edge.prj")
+builder.import_params = orm.Dict(dict={"group": "Fe_K"})
+builder.fit_params = orm.Dict(dict={"ft_params": {"kmin": 3, "kmax": 12}, "rrange": [1.5, 4.0]})
+builder.group_params = orm.Dict(dict={"tol": 0.1})
+builder.attribution_params = orm.Dict(dict={"by": "sites", "rrange": [1.5, 4.0]})
+builder.run_site_groups = orm.Bool(True)
+builder.run_attribution = orm.Bool(True)
+builder.run_site_weights = orm.Bool(True)   # only fits when >= 2 site groups exist
+
+fit_a = submit(builder)
+```
+
+Fit B (`StaticFitWorkChain`) does not run FEFF outside AiiDA. It runs one static
+structure through a single-structure `EnsembleExafsWorkChain`, pools those
+paths, and fits them with σ² from the MD trajectory. Leave out
+`static_structure` to use the trajectory average as the reference geometry.
+`parameters` must carry an explicit `radius`, as for any FEFF run.
+
+```python
+from aiida_feff.data.parameters import FeffParameters
+from aiida_feff.workflows.fit_static import StaticFitWorkChain
+
+builder = StaticFitWorkChain.get_builder()
+builder.code = orm.load_code("feff@localhost")
+builder.python_code = orm.load_code("python3@localhost")
+builder.trajectory = trajectory_node
+builder.parameters = FeffParameters(dict={"edge": "K", "radius": 5.5, "absorbing_atoms": 0})
+builder.experiment_file = orm.SinglefileData(file="Fe_K_edge.prj")
+builder.ensemble_archive = wc.outputs.archive   # optional: side-by-side Fit A / B0 / Fit B
+builder.fit_params = orm.Dict(dict={"sigma2": "md", "deltar_mode": "isotropic"})
+fit_b = submit(builder)
+```
+
+Summarise either workchain once it has terminated. The summary lists the fit
+metrics, site groups, weights, peaks and any warnings:
+
+```python
+summary = summarise_comparison(fit_a)
+print(summary.status, summary.fit, summary.warnings)
+```
+
+```bash
+verdi data feff summarise <PK> --json   # works for feff.compare and feff.fit_static nodes
+```
+
 ## CLI
 
 ```bash
 verdi data feff list                  # list all FeffParameters / XasData nodes
 verdi data feff export <PK>           # preview feff.inp from a FeffParameters node
 verdi data feff show <PK>             # inspect arrays in an XasData node
+verdi data feff protocols [--json]    # list the fast / moderate / precise protocols
+verdi data feff summarise <PK> [--json] [--envelope]   # summary of an EnsembleExafsWorkChain
+verdi data feff diagnose <PK> [--json]                 # cause and remedy for a failed node
 ```
 
 ## Architecture overview

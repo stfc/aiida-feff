@@ -24,6 +24,8 @@ Keeping those three concerns separate means:
 
 from __future__ import annotations
 
+import math
+
 from aiida.orm import Dict
 from md_exafs.feff_input import FeffConfig
 
@@ -105,7 +107,7 @@ class FeffParameters(Dict):
         0-based index of the absorbing site in the ``StructureData``.
     ``absorbing_atoms`` : int | str | list[int]
         Multi-site absorber specification; see
-        :func:`~aiida_feff.workflows.ensemble._resolve_absorber_sites`.
+        :func:`~aiida_feff.workflows.ensemble.resolve_absorber_sites`.
     ``exclude_hydrogen`` : bool, default ``False``
         Remove H atoms before generating ``feff.inp``.
 
@@ -168,12 +170,12 @@ class FeffParameters(Dict):
                 "calculation is: md-exafs uses 4.0 for its 'quick' preset and 8.0 "
                 "for 'publication'."
             )
-        if float(radius) <= 0:
-            raise ValueError(f"radius must be > 0, got {radius}")
+        if not math.isfinite(float(radius)) or float(radius) <= 0:
+            raise ValueError(f"radius must be a finite number > 0, got {radius}")
 
         s02 = d.get("s02")
-        if s02 is not None and float(s02) < 0:
-            raise ValueError(f"s02 must be >= 0, got {s02}")
+        if s02 is not None and (not math.isfinite(float(s02)) or float(s02) < 0):
+            raise ValueError(f"s02 must be a finite number >= 0, got {s02}")
 
     @staticmethod
     def _validate_keys(d: dict) -> None:

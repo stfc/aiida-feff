@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aiida-feff"
-version = "0.1.0a1"
+version = "0.2.0a1"
 description = "AiiDA plugin for FEFF: provenance-tracked EXAFS calculations"
 authors = [{name = "J. Kane Shenton", email = "kane.shenton@stfc.ac.uk"}]
 readme = "README.md"

@@ -49,7 +49,7 @@ grep -q "path_contributions pk=" serial.log || fail "--store-paths produced no p
 # Both routes end at merge_exafs_shards, so the archive exists either way.
 grep -q "archive pk=" serial.log || fail "serial route produced no archive"
 grep -q "ensemble=True" serial.log || fail "serial archive is not an ensemble archive"
-grep -q "merged from 1 shard(s)" serial.log || fail "serial route wrote no shard"
+grep -q "merged from 2 shard(s)" serial.log || fail "serial route did not write one shard per snapshot"
 # The Debye-Waller step reads md-exafs' grouped-MSRD dicts by key, and a
 # renamed key there surfaces as a KeyError three quarters of the way through
 # a run that has already spent minutes in FEFF. Assert the line it prints.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
 
@@ -75,7 +75,7 @@ class EnsemblePlan:
     path_cw_threshold: float
     path_r_bin: float
     atoms_per_cluster: int | None = None
-    defaults_used: Mapping[str, Any] = MappingProxyType({})
+    defaults_used: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     def to_dict(self) -> dict[str, Any]:
         """Return a strict JSON-serialisable dictionary."""

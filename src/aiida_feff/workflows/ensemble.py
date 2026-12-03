@@ -79,7 +79,6 @@ from aiida_feff.utils import (
 
 logger = logging.getLogger(__name__)
 
-# Backward-compatible private spellings; aiidalab-exafs and existing tests import these.
 _reject_negative_indices = reject_negative_indices
 _resolve_absorber_sites = resolve_absorber_sites
 

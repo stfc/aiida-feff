@@ -499,6 +499,46 @@ def _compact_fit(fit_dict: Mapping[str, Any]) -> dict[str, Any]:
     return {k: fit_dict[k] for k in keys if k in fit_dict}
 
 
+_OPTIONAL_COMPARISON_STEPS: tuple[tuple[str, str, str], ...] = (
+    ("group_sites", "site_groups", "run_site_groups"),
+    ("peak_attribution", "peak_attribution", "run_attribution"),
+    ("fit_site_group_weights", "site_group_weights", "run_site_weights"),
+)
+
+
+def _skipped_comparison_step_warnings(
+    node: orm.ProcessNode, groups_summary: Mapping[str, Any] | None
+) -> list[str]:
+    """Return warnings for optional comparison steps that failed and were skipped."""
+    called_calcs = {
+        link.link_label: link.node
+        for link in node.base.links.get_outgoing(link_type=LinkType.CALL_CALC).all()
+        if isinstance(link.node, orm.ProcessNode)
+    }
+    step_warnings: list[str] = []
+    for call_label, out_label, flag_input in _OPTIONAL_COMPARISON_STEPS:
+        if out_label in node.outputs:
+            continue
+        child = called_calcs.get(call_label)
+        if child is not None and not child.is_finished_ok:
+            raw_reason = (child.exception or child.exit_message or "").strip()
+            reason = " ".join(raw_reason.split())
+            msg = f"Optional step '{call_label}' failed and was skipped"
+            step_warnings.append(f"{msg}: {reason}" if reason else f"{msg}.")
+            continue
+        requested = bool(node.inputs[flag_input].value) if flag_input in node.inputs else False
+        if not requested:
+            continue
+        if call_label == "fit_site_group_weights":
+            n_groups = len(groups_summary.get("groups", ())) if groups_summary is not None else 0
+            if n_groups < 2:
+                continue
+        step_warnings.append(
+            f"Optional step '{call_label}' was requested but produced no '{out_label}' output."
+        )
+    return step_warnings
+
+
 def summarise_comparison(node: orm.ProcessNode) -> ComparisonSummary:
     """Return a compact structured summary for a comparison or Fit B workchain.
 
@@ -596,6 +636,9 @@ def summarise_comparison(node: orm.ProcessNode) -> ComparisonSummary:
     ):
         if key in node.outputs:
             artifacts[key] = _ref(node.outputs[key])
+
+    if label == "ExafsComparisonWorkChain" and status == "finished":
+        warnings.extend(_skipped_comparison_step_warnings(node, groups_summary))
 
     if status in _FAILURE_STATUSES and diagnosis is not None:
         warnings.insert(0, diagnosis.cause)

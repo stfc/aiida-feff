@@ -18,16 +18,14 @@ Non-obvious pieces only; the rest is standard AiiDA plugin layout.
 | everything else in `src/` | local AiiDA daemon / interactive session |
 
 The two remote scripts are copied verbatim into the calcjob sandbox and executed
-by an interpreter that has no aiida-core. Keep them to stdlib + numpy + h5py +
-larch, absolute imports only, and self-contained — an `from aiida...` import
-there fails only at runtime, on the cluster, after the queue wait. Tests import
-them by file path via `tests/conftest.py::import_remote_script`.
-
-`_run_batch.py` adds md-exafs to that list, and only it: the shard it writes is
-what the ensemble average is built from, so batch mode cannot deliver without
-it. It checks for the import before starting any FEFF, because the alternative
-is a job that runs the whole batch and then has nothing to hand back.
-`_aggregate_paths.py` has no such dependency.
+by an interpreter that has no aiida-core. Keep them self-contained with absolute
+imports only — an `from aiida...` import there fails only at runtime, on the
+cluster, after the queue wait. Both may use stdlib + numpy + h5py + larch;
+`_run_batch.py` also requires `md-exafs` (because the shard it writes is what
+the ensemble average is built from, so it checks for the import before starting
+any FEFF rather than failing after the whole batch runs), while
+`_aggregate_paths.py` has no `md-exafs` dependency. Tests import both by file
+path via `tests/conftest.py::import_remote_script`.
 
 ## The code/feff_code inversion
 

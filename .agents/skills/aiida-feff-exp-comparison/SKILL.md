@@ -10,7 +10,7 @@ End-to-end, provenance-tracked EXAFS workflow in AiiDA from an MD `TrajectoryDat
 ## Core Rules
 
 - Never silently guess `absorber`, `edge`, or `radius`. Confirm `preflight(builder).plan` (frames, sites, `n_feff_runs`, `atoms_per_cluster`, `defaults_used`) and any warnings (especially `periodic_image_cluster` and `large_fanout`) with the user before submitting.
-- Never scale or shift the experimental spectrum. S₀² and ΔE₀ apply only to the simulation (Larch sign convention: `k' = sqrt(k² + ΔE₀ / (ħ²/2m))`).
+- Never scale or shift the experimental spectrum. S₀² and ΔE₀ apply only to the simulation (Larch sign convention: `k' = sqrt(k² + ΔE₀ / (ħ²/2m))`; negative ΔE₀ drops the lowest-k points).
 - Never report numbers from prose; read them from `summarise(node)` / `summarise_comparison(node)` (or `verdi data feff summarise <PK> --json`) and cite node PKs/UUIDs.
 - Keep fit windows inside `rmax_valid = radius - 0.5` Å.
 

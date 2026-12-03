@@ -14,7 +14,7 @@ The settings that are a choice rather than a default live in `pyproject.toml`:
 
 - **Docstrings follow the Google convention** (`[tool.ruff.lint.pydocstyle]`),
   not numpy. Public modules and packages are exempt from the docstring rule.
-- Line length 100, double quotes, `py310` target.
+- Line length 100, double quotes, `py311` target.
 - `mypy` runs against `src` only, in the project environment via `uv`, so it
   sees the real types from aiida-core, numpy and pymatgen.
 

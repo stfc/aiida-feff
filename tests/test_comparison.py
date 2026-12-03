@@ -333,6 +333,23 @@ class TestComparisonWorkChain:
         assert payload["peaks"]
         assert payload["artifacts"]["fit_ensemble"]["uuid"] == results["fit_ensemble"].uuid
 
+    def test_skipped_optional_step_surfaces_in_summary_warnings(self, two_site):
+        grand = two_site.to_xas_data().get_array("chi_k")
+        k, chi = scaled_chi_arrays(K, grand, s02=0.8, e0_shift=2.5)
+        results, node = run_get_node(
+            ExafsComparisonWorkChain,
+            archive=two_site,
+            experiment=xas(k, chi),
+            attribution_params=orm.Dict({"by": "invalid_mode"}),
+        )
+
+        assert node.is_finished_ok, node.exit_message
+        assert "fit_ensemble" in results
+        assert "peak_attribution" not in results
+        summary = summarise_comparison(node)
+        assert summary.peaks == ()
+        assert any("peak_attribution" in w and "skipped" in w for w in summary.warnings)
+
 
 @pytest.fixture()
 def static_feff_code(tmp_path, aiida_localhost):

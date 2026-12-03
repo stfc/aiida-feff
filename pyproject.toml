@@ -32,7 +32,7 @@ dependencies = [
     # minor release there changes this package's numerical output. The cap
     # forces the bump to be a deliberate PR that runs the larch oracle tests
     # before users see it.
-    "md-exafs>=0.3.1,<0.4",
+    "md-exafs>=0.3.2,<0.4",
 ]
 
 [project.optional-dependencies]
